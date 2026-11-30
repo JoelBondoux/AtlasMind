@@ -423,22 +423,25 @@ describe('importing somebody else‘s roadmap', () => {
       HOST_PANEL.indexOf('private async handleImportRoadmap'),
     );
     expect(handler).toContain('assessAutomaticRoadmapItems(files)');
+    expect(handler).toContain('Imported from an archived roadmap source');
     expect(handler).toContain('canPickMany: true');
     expect(handler).toContain('nothing is preselected');
     expect(handler).toContain("'Remove selected'");
     expect(handler).toContain('Source plan documents are not changed.');
   });
 
-  it('checks secondary markdown roadmaps on load and confirms before reconciling', () => {
-    const ensure = HOST_PANEL.slice(HOST_PANEL.indexOf('private async ensureRoadmapSynchronization'));
-    expect(ensure.slice(0, 8000)).toContain('syncRoadmapInstructions(context.workspaceRoot, context.ssotPath)');
-    expect(ensure.slice(0, 8000)).toContain('isWorkspaceRoadmapMarkdownPath(entry.relative, context.ssotPath)');
-    expect(ensure.slice(0, 8000)).toContain('isInsideNestedGitCheckout(context.workspaceRoot, entry.uri.fsPath)');
-    expect(ensure.slice(0, 8000)).toContain('**/.kilo/**');
-    expect(ensure.slice(0, 8000)).toContain('${ssotGlob}/**');
-    expect(ensure.slice(0, 8000)).toContain('planRoadmapImport(read, existingLines)');
-    expect(ensure.slice(0, 8000)).toContain("'Reconcile now'");
-    expect(ensure.slice(0, 8000)).toContain("confirmation !== 'Reconcile now'");
+  it('scans no roadmap prose on startup and uses explicit, confirmed synchronization', () => {
+    const start = HOST_PANEL.indexOf('private async ensureRoadmapSynchronization');
+    const action = HOST_PANEL.indexOf('private async handleSyncLinkedRoadmaps', start);
+    const setup = HOST_PANEL.slice(start, action);
+    expect(setup).toContain('syncRoadmapInstructions(context.workspaceRoot, context.ssotPath)');
+    expect(setup).not.toContain('findFiles');
+    expect(setup).not.toContain('planRoadmapImport');
+    expect(WEBVIEW_SCRIPT).toContain("vscode.postMessage({ type: 'syncLinkedRoadmaps' });");
+    const sync = HOST_PANEL.slice(action, HOST_PANEL.indexOf('private async commitRoadmapGraph', action));
+    expect(sync).toContain('readRoadmapSyncPlan(workspaceRoot, ssotPath, issueSync)');
+    expect(sync).toContain("confirmation !== 'Apply sync'");
+    expect(sync).toContain('applyRoadmapSyncPlan(plan, issueSync)');
   });
 
   it('does not imply that cancelling an import reverses separate dashboard setup writes', () => {

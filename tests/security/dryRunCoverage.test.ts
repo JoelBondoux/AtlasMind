@@ -99,6 +99,10 @@ const DRY_RUN_COVERED: Readonly<Record<string, Covered>> = {
     covers: 'Its one gh call crosses the guarded gh boundary.',
     leaves: `That call reads repository visibility (${READS}); the producer report and portal page files, instruction-file sync and Import are each the file an operator ran the command to produce (${OPERATOR_SAVE}).`,
   },
+  'core/roadmapSync.ts': {
+    guards: ['interceptDryRun'],
+    covers: 'Applying a roadmap plan, including Markdown and baseline writes and linked GitHub status changes.',
+  },
   'core/ghClient.ts': {
     guards: ['guardHostCommand'],
     covers: 'Every gh invocation (GhClient.exec, which runGhOrThrow uses, and pipeGhStdoutOrThrow): a gh write is refused before a process starts.',

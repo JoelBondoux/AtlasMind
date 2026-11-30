@@ -1832,6 +1832,9 @@ not presentation conventions: the webview never treats a dynamic dotted path as 
 
 ## Roadmap reconciliation boundary
 
+Roadmap synchronization is implemented by `src/core/roadmapSync.ts`. The dashboard reads the explicit manifest, previews changes derived from durable item IDs and the last synchronized state, and rechecks the inputs before applying them. The graph continues to own layout. GitHub issue status uses the existing workflow write policy. See the repository roadmap sync guide for the manifest format.
+
+
 The automatic secondary-roadmap scan belongs to the repository that is open, not every directory below
 it. Known agent worktrees, the complete AtlasMind SSOT, common SSOT backups, and test fixtures are
 excluded by path; each remaining candidate is resolved and rejected if an ancestor below the workspace

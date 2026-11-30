@@ -27,6 +27,7 @@ import type { IssueDraft } from './issueTracker.js';
 /** The roadmap fields a draft is derived from. Structural, not the whole item. */
 export interface RoadmapDraftSource {
   readonly id: string;
+  readonly nodeId?: string;
   readonly text: string;
   readonly completed: boolean;
   readonly focus: 'security' | 'architecture' | 'delivery' | 'feature' | 'documentation';
@@ -200,18 +201,11 @@ function buildDraftBody(
   }
   lines.push('## Where this came from');
   lines.push('');
-  // Named by its *file*, not by its id.
-  //
-  // Roadmap ids are positional — `roadmap-${index + 1}`, assigned after
-  // filtering — so inserting one item renumbers every item below it. The first
-  // version of this line quoted the id, which would have pointed at a different
-  // item within a week. The item's text is already in the issue above; the file
-  // is the part that needs naming.
-  lines.push(
-    'Raised from the AtlasMind roadmap, `roadmap/improvement-plan.md`. '
-    + 'The roadmap remains the source of truth for whether this is still wanted; '
-    + 'closing this issue does not tick it off, and ticking it off does not close this issue.',
-  );
+  lines.push('Raised from the AtlasMind roadmap, `roadmap/improvement-plan.md`.');
+  if (item.nodeId && /^[a-z0-9][a-z0-9-]{0,79}$/.test(item.nodeId)) {
+    lines.push('', '<!-- atlasmind:roadmap-item:' + item.nodeId + ' -->');
+    lines.push('To synchronize completion and reopening, link this issue number to roadmap item `' + item.nodeId + '` in the roadmap sync manifest.');
+  }
   if (item.origin !== undefined) {
     lines.push('');
     lines.push(

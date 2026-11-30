@@ -19,14 +19,25 @@ There are three files and they do different jobs. Nothing here replaces the othe
 | `docs/roadmap.md` | Human-facing narrative of feature areas (Lens, prefab packs, game engines). Prose, not items | No |
 | `ROADMAP.md` *(this file)* | **Strategic sequencing** — what to do next and why, in three horizons | Yes, new |
 
-The backlog stays the record of *everything outstanding*. This file says *what to do first*. When an
-item here is accepted, it should get a line in the backlog so the dashboard can see it.
+The backlog holds the editable work items. This roadmap gives their strategic context. The linked
+items below share durable IDs with the backlog and the human-facing roadmap.
+
+## Verified delivery
+
+<!-- atlasmind:roadmap-sync:start -->
+- [x] AtlasMind Lens ships code navigation, execution journeys, impact and test maps, contract wiring, data trust, state and configuration reviews, and branch change stories. Commands are present in v0.516.7. <!-- rm:atlasmind-lens -->
+- [x] Project-scoped cost history with selectable storage and support for re-pricing was delivered in v0.421.0–v0.426.0. <!-- rm:now-1-cost-history -->
+- [x] Cost attribution to individual roadmap items was delivered in v0.422.0. <!-- rm:now-2-roadmap-spend -->
+- [x] The guided GitHub workflow delivers PR drafting and creation, review feedback, and CI intelligence. Separate release-script work remains in the guided workflow plan. <!-- rm:pr-native-github-automation -->
+- [x] The codebase index searches repository source and supports a local embedding model. It is included in v0.516.7. #mvp #critical <!-- rm:semantic-codebase-index-code -->
+<!-- atlasmind:roadmap-sync:end -->
 
 ---
 
-## What the code says
+## Historical sequencing rationale
 
-Written before proposing anything, and it changes the sequencing in two places.
+This section records the original constraints that informed the sequencing. The verified delivery
+section above records the subsequent implementation of project-scoped cost history and roadmap attribution.
 
 ### Can we do counterfactual pricing today? Partly — and not the way the report describes
 
