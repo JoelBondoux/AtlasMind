@@ -350,12 +350,13 @@ export function buildRoadmapSyncMarkdown(ssotPath = 'project_memory'): string {
     '',
     `Before editing any roadmap file, read \`${canonicalPath}\`. In the same change, reconcile every`,
     'applicable item addition, rename, checkbox/status change, reopen, move, or removal with that canonical file.',
-    'Changing only a secondary roadmap does not update AtlasMind. Do not mark the canonical item complete without',
+    'Apply linked roadmap sync to propagate an edit to a registered view. Do not mark an item complete without',
     'repository evidence. If the files disagree or the mapping is ambiguous, preserve both, do not guess or overwrite,',
     'and report the drift so it can be resolved.',
     '',
-    'When the AtlasMind Roadmap dashboard opens, it performs a bounded local drift check over secondary markdown',
-    'roadmaps and shows the reconciliation plan before writing. Conflicts and missing source items are never auto-applied.',
+    'Use Roadmap → Sync roadmaps to preview and apply changes to linked files and GitHub issue status.',
+    'Register linked Markdown files in the roadmap sync manifest and use durable item IDs in their managed blocks.',
+    'Unregistered documents remain available for manual import. Resolve conflicts before syncing the affected item.',
     '',
   ].join('\n');
 }

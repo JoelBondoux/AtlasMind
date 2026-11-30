@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "repo": "",
+  "items": {
+    "atlasmind-lens": {
+      "text": "AtlasMind Lens ships code navigation, execution journeys, impact and test maps, contract wiring, data trust, state and configuration reviews, and branch change stories. Commands are present in v0.516.7.",
+      "completed": true
+    },
+    "now-1-cost-history": {
+      "text": "Project-scoped cost history with selectable storage and support for re-pricing was delivered in v0.421.0–v0.426.0.",
+      "completed": true
+    },
+    "now-2-roadmap-spend": {
+      "text": "Cost attribution to individual roadmap items was delivered in v0.422.0.",
+      "completed": true
+    },
+    "pr-native-github-automation": {
+      "text": "The guided GitHub workflow delivers PR drafting and creation, review feedback, and CI intelligence. Separate release-script work remains in the guided workflow plan.",
+      "completed": true
+    },
+    "semantic-codebase-index-code": {
+      "text": "The codebase index searches repository source and supports a local embedding model. It is included in v0.516.7. #mvp #critical",
+      "completed": true
+    }
+  },
+  "issues": {}
+}

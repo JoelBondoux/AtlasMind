@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.525.0] - 2026-11-30
+
+### Added
+
+- **Roadmap synchronization.** Registered Markdown views share durable rows with the canvas.
+  Review text and completion changes, and pull or push completed and reopened statuses for linked
+  GitHub issues. The preview holds competing edits for review and confirms changes before writes.
+
+### Fixed
+
+- Opening the Roadmap no longer scans unregistered documents for tasks. Linked AtlasMind roadmap
+  views now record the shipped Lens, codebase search, project cost history and guided PR work.
+
 ## [0.524.0] - 2026-11-24
 
 ### Changed

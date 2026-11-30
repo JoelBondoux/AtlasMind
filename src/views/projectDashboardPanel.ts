@@ -255,8 +255,6 @@ import {
   ROADMAP_IMPORT_SOURCES,
   assessAutomaticRoadmapItems,
   importRecordFor,
-  isWorkspaceRoadmapMarkdownPath,
-  parseAutomaticRoadmapItems,
   parseGithubIssueRoadmapItems,
   parseGithubProjectRoadmapItems,
   parseMarkdownRoadmapItems,
@@ -271,6 +269,7 @@ import {
 } from '../core/roadmapImport.js';
 import { resolveRelativePath } from '../utils/aiInstructionSync.js';
 import { syncRoadmapInstructions } from '../utils/testingProtocolSync.js';
+import { applyRoadmapSyncPlan, readRoadmapSyncPlan, type RoadmapIssueSync } from '../core/roadmapSync.js';
 import {
   buildReleasePlan,
   describeReleasePlan,
@@ -1338,6 +1337,7 @@ type ProjectDashboardMessage =
    * exact rows in a native picker before any removal is offered.
    */
   | { type: 'checkRoadmapIntegrity' }
+  | { type: 'syncLinkedRoadmaps' }
   /**
    * Ask AtlasMind to work the tree out and offer it.
    *
@@ -6473,6 +6473,9 @@ export class ProjectDashboardPanel {
       case 'importRoadmap':
         await this.handleImportRoadmap();
         break;
+      case 'syncLinkedRoadmaps':
+        await this.handleSyncLinkedRoadmaps();
+        return;
       case 'checkRoadmapIntegrity':
         await this.handleRoadmapIntegrityCheck();
         break;
@@ -14499,148 +14502,110 @@ ${buildCardEvidenceSection(source, derivation)}`;
     }
   }
 
-  /**
-   * Keep external agents and secondary markdown roadmaps pointed at the SSOT.
-   *
-   * This is a once-per-panel load gate, not a render side effect. The instruction
-   * write owns one delimited block and is idempotent. Discovery is bounded to
-   * roadmap-named markdown paths, excludes AtlasMind memory and nested agent
-   * worktrees, and never reaches the network. A drift plan is always shown
-   * before additions, renames, or checkbox changes are written; conflicts and
-   * missing source entries remain untouched.
-   */
+  /** Keep editor instructions current without scanning unrelated documents for tasks. */
   private async ensureRoadmapSynchronization(): Promise<void> {
-    // Automatic, on open: an ambiguous home writes nothing here and the page's
-    // banner already says why — throwing would stall every handler queued
-    // behind this promise.
-    if (ssotHomeRoot().refusal) {
-      return;
-    }
+    if (ssotHomeRoot().refusal) return;
     const context = await this.readRoadmapDocument();
-    if (context === undefined) {
+    if (!context) return;
+    const instructions = await syncRoadmapInstructions(context.workspaceRoot, context.ssotPath)
+      .catch(() => ({ success: false }));
+    if (!instructions.success) {
+      void vscode.window.showWarningMessage('AtlasMind could not update the roadmap instructions.');
+    }
+  }
+
+  private roadmapSyncRunning = false;
+
+  private async handleSyncLinkedRoadmaps(): Promise<void> {
+    if (this.roadmapSyncRunning) return;
+    if (vscode.workspace.isTrusted === false) {
+      void vscode.window.showWarningMessage('Roadmap sync requires a trusted workspace.');
       return;
     }
-
-    const instructionResult = await syncRoadmapInstructions(context.workspaceRoot, context.ssotPath)
-      .catch(error => ({
-        success: false,
-        summary: error instanceof Error ? error.message : String(error),
-        updated: [] as string[],
-        skipped: [],
-      }));
-    if (!instructionResult.success) {
-      void vscode.window.showWarningMessage(
-        `AtlasMind could not install the roadmap synchronization rule for external agents: ${instructionResult.summary}`,
-      );
-    }
-
-    if (typeof vscode.workspace.findFiles !== 'function') {
-      return;
-    }
-    const ssotGlob = context.ssotPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    const exclude = `{**/node_modules/**,**/.git/**,**/.claude/worktrees/**,**/.agents/worktrees/**,**/.codex/worktrees/**,**/.cursor/worktrees/**,**/.kilo/**,**/.roo/worktrees/**,${ssotGlob}/**}`;
-    let discovered: vscode.Uri[];
+    this.roadmapSyncRunning = true;
     try {
-      const [named, contained] = await Promise.all([
-        vscode.workspace.findFiles(
-          new vscode.RelativePattern(context.workspaceRoot, '**/*[Rr][Oo][Aa][Dd][Mm][Aa][Pp]*.md'),
-          exclude,
-          MAX_IMPORT_FILES + 1,
-        ),
-        vscode.workspace.findFiles(
-          new vscode.RelativePattern(context.workspaceRoot, '**/{roadmap,roadmaps,ROADMAP,ROADMAPS}/**/*.md'),
-          exclude,
-          MAX_IMPORT_FILES + 1,
-        ),
-      ]);
-      discovered = [...new Map([...named, ...contained].map(uri => [uri.fsPath, uri])).values()];
-    } catch {
-      return;
-    }
-
-    const plausible = discovered
-      .map(uri => ({ uri, relative: path.relative(context.workspaceRoot, uri.fsPath).split(path.sep).join('/') }))
-      .filter(entry => isWorkspaceRoadmapMarkdownPath(entry.relative, context.ssotPath))
-      .sort((left, right) => left.relative.localeCompare(right.relative));
-    const candidates: typeof plausible = [];
-    for (const entry of plausible) {
-      if (await isInsideNestedGitCheckout(context.workspaceRoot, entry.uri.fsPath)) {
-        continue;
+      const context = await this.readRoadmapDocument();
+      if (!context) return;
+      const { workspaceRoot, ssotPath } = context;
+      if (context.items.some(item => item.nodeId === undefined)) {
+        void vscode.window.showWarningMessage('Open the Roadmap to finish assigning item IDs before syncing.');
+        return;
       }
-      candidates.push(entry);
-      if (candidates.length > MAX_IMPORT_FILES) {
-        break;
-      }
-    }
-    if (candidates.length === 0) {
-      return;
-    }
-
-    const files: Array<{ path: string; content: string }> = [];
-    const notes: string[] = [];
-    for (const candidate of candidates.slice(0, MAX_IMPORT_FILES)) {
-      try {
-        const stat = await fs.stat(candidate.uri.fsPath);
-        if (!stat.isFile() || stat.size > 1_000_000) {
-          notes.push(`${candidate.relative} was not read because it is not a regular markdown file under 1 MB.`);
-          continue;
-        }
-        files.push({ path: candidate.relative, content: await fs.readFile(candidate.uri.fsPath, 'utf8') });
-      } catch {
-        notes.push(`${candidate.relative} could not be read.`);
-      }
-    }
-    if (candidates.length > MAX_IMPORT_FILES) {
-      notes.push(`More than ${MAX_IMPORT_FILES} roadmap files were found; the rest were not read.`);
-    }
-    if (files.length === 0) {
-      return;
-    }
-
-    const parsed = parseAutomaticRoadmapItems(files);
-    const read: RoadmapImportRead = { ...parsed, notes: [...parsed.notes, ...notes] };
-    if (read.items.length === 0) {
-      return;
-    }
-
-    const graphRead = readRoadmapGraphFile(context.workspaceRoot, context.ssotPath);
-    if (graphRead.preserveExisting) {
-      void vscode.window.showWarningMessage(
-        graphRead.notice ?? 'The roadmap graph file was written by a newer AtlasMind. Secondary roadmaps were checked, but nothing was changed.',
-      );
-      return;
-    }
-    const recordById = new Map((graphRead.config?.nodes ?? []).map(node => [node.id, node]));
-    const existingLines: ExistingRoadmapLine[] = context.items.map(item => {
-      const imported = item.nodeId === undefined ? undefined : recordById.get(item.nodeId)?.imported;
-      return {
-        ...(item.nodeId === undefined ? {} : { nodeId: item.nodeId }),
-        text: item.text,
-        completed: item.completed,
-        ...(imported === undefined ? {} : { imported }),
+      let slug = '';
+      const issueSync: RoadmapIssueSync = {
+        repo: async () => {
+          slug = (await runGh(workspaceRoot, ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'])).trim();
+          return slug;
+        },
+        read: async number => {
+          const raw = await runGh(workspaceRoot, ['issue', 'view', String(number), '--repo', slug, '--json', 'state,stateReason']);
+          const state = JSON.parse(raw) as { state?: unknown; stateReason?: unknown };
+          if (state.state === 'OPEN') return 'open';
+          if (state.state === 'CLOSED') return state.stateReason === 'COMPLETED' ? 'completed' : 'not-planned';
+          throw new Error('GitHub returned an unknown issue status.');
+        },
+        write: async change => {
+          const decision = this.automationFor('issueWrites', 'auto');
+          if (!permits(decision.level, FIRST_WRITING_LEVEL)) throw new Error('Issue writes are disabled by the workflow settings.');
+          const action = change.after === 'completed' ? 'closeIssue' : 'reopenIssue';
+          const args = ['issue', change.after === 'completed' ? 'close' : 'reopen', String(change.number), '--repo', slug];
+          if (change.after === 'completed') args.push('--reason', 'completed');
+          const wrote = await this.runRecorded({
+            stageId: 'planning', action, actor: 'user', decision, requestedLevel: 'propose',
+            inputs: { repo: slug, action, args },
+          }, async () => {
+            await runGh(workspaceRoot, args);
+            return { ok: true };
+          });
+          if (!wrote) throw new Error('GitHub issue write was not applied.');
+        },
       };
-    });
-    const plan = planRoadmapImport(read, existingLines);
-    const changing = plan.counts.add + plan.counts.adopt + plan.counts.update;
-    if (changing === 0) {
-      if (plan.counts.conflict > 0 || plan.counts.missing > 0) {
-        await vscode.window.showWarningMessage(
-          'AtlasMind found roadmap drift that needs a decision.',
-          { modal: true, detail: describeRoadmapImportDetail(plan) },
-        );
+      const plan = await readRoadmapSyncPlan(workspaceRoot, ssotPath, issueSync);
+      if (!plan) {
+        void vscode.window.showInformationMessage('Configure linked roadmaps in ' + ssotPath + '/roadmap/sync.json. See the Roadmap documentation for the file format.');
+        return;
       }
-      return;
+      const detail = [
+        ...plan.files.flatMap(file => [
+          path.relative(plan.root, file.path) + ' · ' + file.edits.length + ' item changes',
+          ...file.edits.slice(0, 8).map(edit => '  ' + edit),
+          ...(file.edits.length > 8 ? ['  ' + String(file.edits.length - 8) + ' more'] : []),
+        ]),
+        ...plan.issues.map(issue => slug + '#' + issue.number + ' · ' + (issue.after === 'completed' ? 'close as completed' : 'reopen')),
+        ...plan.conflicts.slice(0, 20),
+        ...(plan.conflicts.length > 20 ? [String(plan.conflicts.length - 20) + ' more conflicts'] : []),
+      ].join('\n');
+      if (!plan.files.length && !plan.issues.length && !plan.stateChanged) {
+        if (plan.conflicts.length) {
+          await vscode.window.showWarningMessage('Roadmap sync needs a decision.', { modal: true, detail });
+        } else {
+          void vscode.window.showInformationMessage('Linked roadmaps and issues are up to date.');
+        }
+        return;
+      }
+      if (plan.issues.length && !permits(this.automationFor('issueWrites', 'auto').level, FIRST_WRITING_LEVEL)) {
+        await vscode.window.showWarningMessage('Issue writes are disabled by the workflow settings.', { modal: true, detail });
+        return;
+      }
+      const confirmation = await vscode.window.showWarningMessage(
+        'Apply roadmap synchronization?',
+        { modal: true, detail: detail || 'Record the current roadmap as the synchronization baseline.' },
+        'Apply sync',
+      );
+      if (confirmation !== 'Apply sync' || !await applyRoadmapSyncPlan(plan, issueSync)) return;
+      await this.atlas.memoryManager.loadFromDisk(vscode.Uri.file(path.join(workspaceRoot, ssotPath)));
+      this.atlas.memoryRefresh.fire();
+      await this.syncState();
+      if (plan.issues.length) await this.handleRefreshIssues();
+      void vscode.window.showInformationMessage(plan.conflicts.length
+        ? 'Roadmap sync applied. ' + plan.conflicts.length + ' conflicts need review.'
+        : 'Roadmap sync applied.');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      void vscode.window.showWarningMessage('Roadmap sync stopped. Review and retry. ' + message.slice(0, 260));
+    } finally {
+      this.roadmapSyncRunning = false;
     }
-
-    const confirmation = await vscode.window.showWarningMessage(
-      `Reconcile ${changing} secondary-roadmap change${changing === 1 ? '' : 's'} into AtlasMind?`,
-      { modal: true, detail: describeRoadmapImportDetail(plan) },
-      'Reconcile now',
-    );
-    if (confirmation !== 'Reconcile now') {
-      return;
-    }
-    await this.applyRoadmapImport(context, read, plan);
   }
 
   /** Persist the graph and redraw. One place, so no handler can forget the refresh. */
@@ -15288,7 +15253,7 @@ ${buildCardEvidenceSection(source, derivation)}`;
    * This is deliberately provenance-led. Wording alone is never evidence that
    * a roadmap item is wrong: "write integration tests" may be perfectly valid
    * planned work. A row is offered only when it has a stored Markdown import
-   * record and its current source is either a detailed plan document or places
+   * record and its current source is archived, is a detailed plan, or places
    * that exact checkbox under a validation-only heading. Unreadable, missing,
    * hand-written, and ambiguous rows are left out.
    *
@@ -15348,13 +15313,15 @@ ${buildCardEvidenceSection(source, derivation)}`;
     const assessment = assessAutomaticRoadmapItems(files);
     const detailedPlanPaths = new Set(assessment.detailedPlanPaths);
     const exclusionById = new Map(assessment.exclusions.map(exclusion => [exclusion.sourceId, exclusion]));
+    const archivePaths = new Set(files.filter(file => file.path.split('/').some(segment => /^(?:archive|archives|archived)$/i.test(segment))).map(file => file.path));
     const findings = imported.flatMap(entry => {
+      const archived = archivePaths.has(entry.sourcePath);
       const exclusion = exclusionById.get(entry.record.sourceId);
       const detailedPlan = detailedPlanPaths.has(entry.sourcePath);
-      if (!detailedPlan && exclusion === undefined) {
+      if (!archived && !detailedPlan && exclusion === undefined) {
         return [];
       }
-      const reason = detailedPlan
+      const reason = archived ? 'Imported from an archived roadmap source' : detailedPlan
         ? 'Imported from a detailed implementation plan'
         : `Imported from ${exclusion?.context ? `the “${exclusion.context}” checklist` : 'a validation-only checklist'}`;
       return [{ ...entry, reason }];
@@ -15367,7 +15334,7 @@ ${buildCardEvidenceSection(source, derivation)}`;
           modal: true,
           detail: [
             'RESULT',
-            '  • No imported entries could be proven to come from a detailed plan or validation-only checklist.',
+            '  • No imported entries could be traced to an archive, a detailed plan, or a validation-only checklist.',
             '',
             'SCOPE',
             `  • ${imported.length} Markdown-imported roadmap ${imported.length === 1 ? 'entry' : 'entries'} checked`,
@@ -18752,7 +18719,7 @@ export function isProjectDashboardMessage(message: unknown): message is ProjectD
   if (candidate['type'] === 'saveBranchPreferences') {
     return normalizeBranchDashboardPreferences(candidate['payload']) !== undefined;
   }
-  if (candidate['type'] === 'ready' || candidate['type'] === 'refresh' || candidate['type'] === 'fetchBranches' || candidate['type'] === 'runGapAnalysis' || candidate['type'] === 'markDeliveryReviewed' || candidate['type'] === 'reimportDelivery' || candidate['type'] === 'seedDirectorFromRepo' || candidate['type'] === 'seedDocumentsFromRepo' || candidate['type'] === 'createRoadmapGate' || candidate['type'] === 'importRoadmap' || candidate['type'] === 'scanReleaseMatrixDocuments' || candidate['type'] === 'checkRoadmapIntegrity' || candidate['type'] === 'recordVitalFileOwners' || candidate['type'] === 'discussDashboardError') {
+  if (candidate['type'] === 'ready' || candidate['type'] === 'refresh' || candidate['type'] === 'fetchBranches' || candidate['type'] === 'runGapAnalysis' || candidate['type'] === 'markDeliveryReviewed' || candidate['type'] === 'reimportDelivery' || candidate['type'] === 'seedDirectorFromRepo' || candidate['type'] === 'seedDocumentsFromRepo' || candidate['type'] === 'createRoadmapGate' || candidate['type'] === 'importRoadmap' || candidate['type'] === 'scanReleaseMatrixDocuments' || candidate['type'] === 'checkRoadmapIntegrity' || candidate['type'] === 'syncLinkedRoadmaps' || candidate['type'] === 'recordVitalFileOwners' || candidate['type'] === 'discussDashboardError') {
     return true;
   }
 

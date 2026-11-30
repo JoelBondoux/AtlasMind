@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "ROADMAP.md",
+      "items": [
+        "atlasmind-lens",
+        "now-1-cost-history",
+        "now-2-roadmap-spend",
+        "pr-native-github-automation",
+        "semantic-codebase-index-code"
+      ]
+    },
+    {
+      "path": "docs/roadmap.md",
+      "items": [
+        "atlasmind-lens",
+        "now-1-cost-history",
+        "now-2-roadmap-spend",
+        "pr-native-github-automation",
+        "semantic-codebase-index-code"
+      ]
+    }
+  ]
+}

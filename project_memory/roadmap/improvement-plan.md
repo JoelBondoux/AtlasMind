@@ -46,13 +46,13 @@ This file is the developer-facing backlog AtlasMind should absorb into SSOT and 
 - [ ] **Regulatory & AI-governance surface** — EU AI Act transparency, data residency, model provenance/cards, auditable autonomous-action logs. Generalize the planned GDPR toggle into a reusable "compliance profile" abstraction. #mvp <!-- rm:regulatory-ai-governance-sur -->
 - [ ] **Multimodal-native dev loops** — video/screen-recording understanding for bug repro and audio-first pairing, building on Voice + Vision. #mvp <!-- rm:multimodal-native-dev-loops -->
 - [ ] **AI supply-chain integrity** — signed/attested artifacts (SLSA-style provenance) for the future agent/skill marketplace, which is otherwise a malware vector. Ties to the marketplace backlog item. <!-- rm:ai-supply-chain-integrity-si -->
-- [ ] **PR-native GitHub automation.** Now tracked as Tier 2–3 of [the guided GitHub workflow](../project_memory/roadmap/guided-github-workflow.md) rather than as a separate bet — real `gh`-backed PR creation, CI-check review, and conflict triage, beyond today's git primitives. <!-- rm:pr-native-github-automation -->
+- [x] The guided GitHub workflow delivers PR drafting and creation, review feedback, and CI intelligence. Separate release-script work remains in the guided workflow plan. <!-- rm:pr-native-github-automation -->
 - [ ] **Parallel "command center" UX (net-new framing).** A multi-lane view of N concurrent runs/worktrees with per-lane status and diff/approve, making parallel fan-out legible — complements the single-run Mission Control / Project Run Center. <!-- rm:parallel-command-center-ux-n -->
 - [x] **Async / ambient background agents** — "works while you're away," triggered by repo events (new issue, failing CI, dependency CVE) rather than chat. Architectural ask: an event bus agents subscribe to. Seeded by the remote-control server and scheduled-agents backlog item. #mvp <!-- rm:async-ambient-background-age -->
 - [x] Either have a built in gnatt progress, milestone, critical path, roadmap tracker or feed it into an automatrically created Github project tracker. #mvp <!-- rm:either-have-a-built-in-gnatt -->
 - [x] We need a Bug Tracking system for the PM dash. #mvp <!-- rm:we-need-a-bug-tracking-syste -->
 - [x] **Utilities:** Auth, Payments, Email, Analytics, i18n, Accessibility #mvp #critical <!-- rm:utilities-auth-payments-emai -->
-- [x] **Semantic codebase index (`@codebase` / embeddings RAG):** Vector index over actual source so agents retrieve relevant code, not just remembered SSOT decisions. Local embedding option (Ollama) keeps it bring-your-own-model and privacy-friendly. Biggest single capability gap; benefits all personas. #mvp #critical <!-- rm:semantic-codebase-index-code -->
+- [x] The codebase index searches repository source and supports a local embedding model. It is included in v0.516.7. #mvp #critical <!-- rm:semantic-codebase-index-code -->
 - [x] Eval / regression harness for agents: pin "golden" tasks and detect when an agent definition or model swap regresses quality (mitigates the risk of the auto-update cadence). <!-- rm:eval-regression-harness-for -->
 - [x] Context window / token budget visualizer: show what's in context and let users prune it. #mvp <!-- rm:context-window-token-budget -->
 - [x] SAST / dependency-CVE integration wired into the Security and Dependency Manager agents via an advisory feed. #mvp <!-- rm:sast-dependency-cve-integrat -->
@@ -99,6 +99,9 @@ This file is the developer-facing backlog AtlasMind should absorb into SSOT and 
 - [x] **SaaS/Web Apps:** Next.js, Remix, Laravel, Django, Static, Blog/CMS <!-- rm:saas-web-apps-next-js-remix -->
 - [x] **Frontend:** Next.js, SvelteKit, Nuxt, React, Vue <!-- rm:frontend-next-js-sveltekit-n -->
 - [x] **Mobile:** React Native, Expo, Flutter <!-- rm:mobile-react-native-expo-flu -->
+- [x] AtlasMind Lens ships code navigation, execution journeys, impact and test maps, contract wiring, data trust, state and configuration reviews, and branch change stories. Commands are present in v0.516.7. <!-- rm:atlasmind-lens -->
+- [x] Project-scoped cost history with selectable storage and support for re-pricing was delivered in v0.421.0–v0.426.0. <!-- rm:now-1-cost-history -->
+- [x] Cost attribution to individual roadmap items was delivered in v0.422.0. <!-- rm:now-2-roadmap-spend -->
 <!-- atlasmind:roadmap-items:end -->
 ## Prioritisation Notes
 1. Critical, security, reliability, or production-blocking work.
