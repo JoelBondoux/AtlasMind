@@ -181,8 +181,11 @@ describe('the body says where the issue came from', () => {
     expect(draft.origin).toBeUndefined();
   });
 
-  it('states that the two do not close each other', () => {
-    expect(draft.body).toContain('closing this issue does not tick it off');
+  it('offers linking only for a durable item ID', () => {
+    expect(draft.body).not.toContain('atlasmind:roadmap-item:');
+    const linked = deriveRoadmapIssueDraft(item({ nodeId: 'persistent-item' }), LABELS);
+    expect(linked.body).toContain('<!-- atlasmind:roadmap-item:persistent-item -->');
+    expect(linked.body).toContain('synchronize completion and reopening');
   });
 
   it('carries the priority reason rather than inventing a justification', () => {

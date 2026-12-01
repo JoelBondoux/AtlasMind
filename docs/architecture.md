@@ -3911,3 +3911,7 @@ engine/upstream references. `game.md` mirrors the declarations. The debt overlay
 counts are excluded from identity. Reconciliation requires the exact game finding to be assessed
 before obsoleting it; ordinary scanned paths cannot clear it. Manual decisions/history survive count
 changes. The normative bounds, policies and evidence limitations are in game-engine integration §4.5.
+
+### Linked roadmap synchronization
+
+Roadmap synchronization is implemented by `src/core/roadmapSync.ts`. The dashboard reads the explicit manifest, previews changes derived from durable item IDs and the last synchronized state, and rechecks the inputs before applying them. The graph continues to own layout. GitHub issue status uses the existing workflow write policy. See the repository roadmap sync guide for the manifest format.

@@ -4,7 +4,7 @@
 
 <h1 align="center">AtlasMind</h1>
 
-<p align="center"><sub> · <strong>Current source version: 0.524.0</strong> · </sub></p>
+<p align="center"><sub> · <strong>Current source version: 0.525.1</strong> · </sub></p>
 
 
 <p align="center">
@@ -178,23 +178,21 @@ important limits on overrides and compliance claims.
 
 ---
 
+## What's new in 0.525.1
+
+Roadmap synchronization now ignores CRLF vs LF line-ending differences when checking whether `sync-state.json` has changed, fixing a Windows CI check failure.
+
+## What's new in 0.525.0
+
+Roadmap → **Sync roadmaps** reviews edits from linked Markdown files and completion changes from
+linked GitHub issues. Registered files share durable item IDs; dashboard startup leaves unrelated
+Markdown alone. See the [roadmap sync guide](docs/roadmap.md#synchronize-linked-roadmaps).
+
 ## What's new in 0.524.0
 
 Plainer words across the Pipeline page, one shared **AtlasMind Local CI** output channel with a
 Show output button on the reviewed-PR card, a two-routes table at the top of the local CI guide, and
 an exploratory test charter for getting a pull request mergeable with no help.
-
-## What's new in 0.523.0
-
-Pipeline's Needs-you card is ranked by a declared table — a blocked pull request first, then a
-folder that cannot run it yet, then a dead runner, then an old CI failure — and "check out the
-trusted branch" is now a confirmed button that refuses on a dirty working tree.
-
-## What's new in 0.522.0
-
-Runners & rules is now four numbered sections with a one-line definition each — what can run a
-check, where each kind goes, where opted-in workflows run this month, and how much of this computer
-CI may use — with the routing grid, dry run and fine-tuned limits behind **Show advanced**.
 
 Only the three newest releases are summarised here. The last Marketplace publication, **v0.516.7**, is
 the build the Marketplace serves; every release, older ones included, is written up in full in

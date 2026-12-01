@@ -2147,6 +2147,10 @@
     // No payload: the host gathers the source, the glob and the column mapping
     // through the editor's own pickers, so this can ask for an import and can
     // never name a file to read.
+    if (action === 'roadmap-sync') {
+      vscode.postMessage({ type: 'syncLinkedRoadmaps' });
+      return;
+    }
     if (action === 'roadmap-import') {
       vscode.postMessage({ type: 'importRoadmap' });
       return;
@@ -15619,8 +15623,9 @@
               title="${escapeAttr('Add an item to the prioritised backlog. Opens the entry form with the caret already in it.')}">
               <span aria-hidden="true">+</span><span>Add roadmap item</span>
             </button>`}
+          <button type="button" class="rm-add-item" data-action="roadmap-sync" title="Preview changes across linked roadmap files and GitHub issues">Sync roadmaps</button>
           <button type="button" class="rm-add-item rm-integrity-action" data-action="roadmap-integrity-check"
-            title="${escapeAttr('Review imported checklist rows that AtlasMind can prove came from detailed plans or validation sections. Nothing is removed without selecting exact entries and confirming.')}">
+            title="${escapeAttr('Review imported rows from archives, detailed plans, or validation sections. Nothing is removed without selecting exact entries and confirming.')}">
             <span aria-hidden="true">✓</span><span>Check integrity</span>
           </button>
         </div>

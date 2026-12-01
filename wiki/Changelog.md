@@ -19,6 +19,15 @@ Older entries below describe the software as it was at the time and are delibera
 
 ---
 
+## v0.525.1 -- Windows roadmap sync line-ending fix
+
+Roadmap synchronization now ignores CRLF vs LF line-ending differences when checking `sync-state.json` for changes.
+
+## v0.525.0 -- Linked roadmap synchronization
+
+Review and reconcile Markdown roadmap edits and linked GitHub issue completion in either direction.
+Dashboard startup no longer proposes archived checklist rows as backlog items.
+
 ## v0.524.0 -- Plainer words, one local CI output channel
 
 "Where checks can run", "this computer, lent to one job", "GitHub's free minutes", "Proves Linux

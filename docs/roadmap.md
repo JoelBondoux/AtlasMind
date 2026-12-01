@@ -1,6 +1,16 @@
 # AtlasMind Human-Facing Roadmap
 
-This roadmap provides a clear, user-friendly overview of upcoming features, improvements, and compliance initiatives for AtlasMind. It is updated in sync with the developer backlog and highlights priorities relevant to users, contributors, and stakeholders.
+This roadmap provides a clear, user-friendly overview of upcoming features, improvements, and compliance initiatives for AtlasMind. The linked delivery entries share IDs and status with the developer backlog and strategic roadmap.
+
+## Verified delivery
+
+<!-- atlasmind:roadmap-sync:start -->
+- [x] AtlasMind Lens ships code navigation, execution journeys, impact and test maps, contract wiring, data trust, state and configuration reviews, and branch change stories. Commands are present in v0.516.7. <!-- rm:atlasmind-lens -->
+- [x] Project-scoped cost history with selectable storage and support for re-pricing was delivered in v0.421.0–v0.426.0. <!-- rm:now-1-cost-history -->
+- [x] Cost attribution to individual roadmap items was delivered in v0.422.0. <!-- rm:now-2-roadmap-spend -->
+- [x] The guided GitHub workflow delivers PR drafting and creation, review feedback, and CI intelligence. Separate release-script work remains in the guided workflow plan. <!-- rm:pr-native-github-automation -->
+- [x] The codebase index searches repository source and supports a local embedding model. It is included in v0.516.7. #mvp #critical <!-- rm:semantic-codebase-index-code -->
+<!-- atlasmind:roadmap-sync:end -->
 
 ## Delivered MVP refinements
 
@@ -11,12 +21,6 @@ and exact endpoints. See the [MVP worklist](../project_memory/operations/mvp-wor
 and remaining scope; the canonical backlog remains authoritative.
 
 ## Upcoming Features & Improvements
-
-### AtlasMind Lens — Queryable Project Visualisations
-
-AtlasMind Lens adds an evidence-backed visual layer to the VS Code sidebar and editor. Its first slice is a queryable active-file code outline: select a symbol, open its exact source, or attach it to a reviewable Atlas Chat draft. Later phases add execution journeys, schema and API contract wiring review, change impact, test/behaviour coverage, data trust, state lifecycles, effective configuration, and pull-request stories.
-
-The schema review maps fields across forms, API contracts, validators/DTOs, domain models, ORM or query code, and databases. Connections are labelled exact, transformed, dropped, introduced, incompatible, unverified, or inferred; missing evidence is never automatically reported as broken. The full delivery sequence and acceptance boundaries are in [`project_memory/roadmap/atlasmind-lens.md`](../project_memory/roadmap/atlasmind-lens.md).
 
 ### Chat & Orchestrator Refactor (Critical)
 - Universal prompt decomposition: All chat prompts (not just /project) are analyzed and, if multi-action, decomposed into subtasks for sequential/parallel execution. Planner is invoked automatically when needed.
@@ -101,8 +105,7 @@ rollback evidence as Not assessed; bootstrap runs none of the commands.
 
 These initiatives close the gap between AtlasMind and best-in-class AI dev tools, targeting professional developers, small teams, and novice solo devs.
 
-**Top 3 priorities**
-- **Semantic codebase index (`@codebase` / embeddings RAG):** Vector index over actual source so agents retrieve relevant code, not just remembered SSOT decisions. Local embedding option (Ollama) keeps it bring-your-own-model and privacy-friendly. Biggest single capability gap; benefits all personas.
+**Remaining priorities**
 - **Multi-file diff review gate + inline edit:** A review surface showing all proposed edits with per-hunk accept/reject *before* anything touches disk, plus an "AI edit at cursor" / inline-diff command. Complements the existing checkpoint/rollback safety net (the after-the-fact gate).
 - **Team layer — shared config + per-developer cost attribution:** Team-level (vs personal) settings, shared agents/skills/routines, "who spent what" attribution, and a pooled team budget cap. Strengthens the currently thinner small-teams story.
 
@@ -176,10 +179,55 @@ Three items are existential leverage rather than nice-to-haves:
 > A shipping, open-source competitor ([SUPACODE](https://supacode.sh/)) — a native-macOS "command center" that runs 50+ CLI coding agents in parallel, each in its own `git worktree` — validates the *timing* of items already on this roadmap. It is mainly a **prioritization signal**, not a source of new ideas. Full analysis: `project_memory/ideas/supacode-competitive-analysis.md`.
 
 - **Promote worktree isolation toward near-term.** AtlasMind already runs parallel subtask batches (`taskScheduler.ts`, `Promise.all`, cap 5) but on a **single shared working tree** — a latent write-race that is a correctness bug under the safety-first rule. Worktree-per-batch isolation (concentration bet #3) is the fix and is buildable now, not a 0–12-month bet.
-- **PR-native GitHub automation.** Now tracked as Tier 2–3 of [the guided GitHub workflow](../project_memory/roadmap/guided-github-workflow.md) rather than as a separate bet — real `gh`-backed PR creation, CI-check review, and conflict triage, beyond today's git primitives.
 - **Parallel "command center" UX (net-new framing).** A multi-lane view of N concurrent runs/worktrees with per-lane status and diff/approve, making parallel fan-out legible — complements the single-run Mission Control / Project Run Center.
 - **Not pursuing:** becoming a generic BYO-CLI-agent multiplexer — that is SUPACODE's category and undercuts AtlasMind's integrated routing / memory / cost / privacy differentiators.
 
 ---
 
 For more details or to contribute, see the full developer backlog in `project_memory/roadmap/improvement-plan.md`.
+
+## Synchronize linked roadmaps
+
+From the Project Dashboard's **Roadmap** page, select **Sync roadmaps**. Review the files, item IDs,
+and issue status changes in the preview, then select **Apply sync**. Unregistered documents are
+available through the separate manual import. Opening the dashboard does not import roadmap prose,
+archived checklists, or validation notes. Use **Check integrity** to review existing rows traced
+to archived files before deciding which rows to remove.
+
+Register each editable Markdown view in the project memory directory at
+`project_memory/roadmap/sync.json` (under your configured memory directory if you relocated it).
+Paths are relative to the project root and can live in any directory in that project. For example:
+
+```json
+{
+  "version": 1,
+  "files": [
+    { "path": "docs/roadmap.md", "items": ["ship-a-feature"] },
+    { "path": "team/planning/next.md" }
+  ],
+  "repository": "owner/project",
+  "issues": { "ship-a-feature": 42 }
+}
+```
+
+An `items` array chooses which rows a view shares. Omit it to share all rows with that view.
+Each linked Markdown file needs exactly one managed block. Use the same item ID on each copy:
+
+```markdown
+<!-- atlasmind:roadmap-sync:start -->
+- [ ] Ship the feature <!-- rm:ship-a-feature -->
+<!-- atlasmind:roadmap-sync:end -->
+```
+
+The sync shares item text and completion between Markdown files and the canvas. Titles, body text,
+and comments on GitHub stay with the issue. For linked issues, a completed close or reopen flows
+between GitHub and the roadmap. A closure such as **Not planned** is shown for review. The
+repository must match the workspace repository. Previewing only reads GitHub, and applying a
+GitHub change also requires issue writes to be enabled in AtlasMind's workflow settings.
+
+Start by aligning linked copies and the GitHub status once so AtlasMind can record a shared
+baseline. Later, a change on either side propagates. Divergent text edits are reported for review.
+Resolve them by choosing one version and aligning the conflicting copies, then run sync again.
+Deleting a row from one view alone restores it from the other linked copies. To retire the item
+from sync, remove it from every linked copy and remove any issue link. Commit `sync-state.json`
+alongside the linked files to share the last synchronized versions with other collaborators.

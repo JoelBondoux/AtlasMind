@@ -177,8 +177,8 @@ describe('roadmap instruction sync', () => {
     const markdown = buildRoadmapSyncMarkdown('workspace_memory');
     expect(markdown).toContain('`workspace_memory/roadmap/improvement-plan.md`');
     expect(markdown).toContain('In the same change');
-    expect(markdown).toContain('Changing only a secondary roadmap does not update AtlasMind');
-    expect(markdown).toContain('Conflicts and missing source items are never auto-applied');
+    expect(markdown).toContain('Apply linked roadmap sync to propagate an edit to a registered view');
+    expect(markdown).toContain('Resolve conflicts before syncing the affected item');
   });
 
   it('falls back to the default path when a configured path is unsafe markdown or traversal', () => {
