@@ -332,7 +332,7 @@ export async function readRoadmapSyncPlan(
   if (Buffer.byteLength(nextState) > MAX_FILE) throw new Error('Roadmap sync state exceeds 1 MB.');
   return {
     root, state, inputs: [configuration, ...pairs.map(pair => pair.doc)], files, issues, issueReads, conflicts,
-    stateChanged: state.raw !== nextState, nextState,
+    stateChanged: state.raw?.replace(/\r\n/g, '\n') !== nextState, nextState,
   };
 }
 

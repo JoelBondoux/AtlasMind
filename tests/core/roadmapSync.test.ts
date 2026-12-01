@@ -44,6 +44,7 @@ describe('linked roadmap synchronization', () => {
     await put(canonical, doc('roadmap-items', [row('Renamed in the mirror')]));
     await sync();
     expect(await get(mirror)).toContain(row('Renamed in the mirror'));
+    await put(state, (await get(state)).replace(/\n/g, '\r\n'));
     expect(await plan()).toMatchObject({ files: [], conflicts: [], issues: [], stateChanged: false });
   });
 

@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.525.1] - 2026-12-01
+
+### Fixed
+
+- Roadmap synchronization (`src/core/roadmapSync.ts`) no longer reports `stateChanged: true` on Windows when `sync-state.json` is checked out with CRLF line endings.
+
 ## [0.525.0] - 2026-11-30
 
 ### Added
