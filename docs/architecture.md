@@ -1,8 +1,11 @@
 # Architecture Overview
 
 Session approval state is owned by `toolApprovalManager.ts`; `approvalModes.ts` bounds eligible
-actions, payloads (16,000 characters), strict JSON replies and a 20-second wait. Ask, Auto and Bypass
-are distinct, revocable runtime states. `OrchestratorHooks.onToolApprovalIntent` supplies host-owned
+actions, payloads (16,000 characters), strict JSON replies and a 20-second wait. Ask, Accept edits,
+Auto and Bypass are distinct, revocable runtime states and a ladder (`SESSION_APPROVAL_LEVELS`,
+`sessionModeWaives`, `OUT_OF_SCOPE_RULES`); a session starts at `readStartupApprovalMode`'s reading of
+the user-only `approvals.startupMode`. `toolPolicy.classifyBuiltinToolInvocation` classifies every
+built-in by name, so the name-based fallback is reached only by tools AtlasMind does not ship. `OrchestratorHooks.onToolApprovalIntent` supplies host-owned
 task intent separately from proposed arguments. `Orchestrator.reviewApproval` makes a tool-free call
 through guarded egress, refuses withheld evidence and unpriced/budget-blocked calls, and records
 `approval-reviewer` spend. Dashboard reviews re-check the session revision, declared stage and gates,
@@ -267,7 +270,7 @@ Central coordinator. Receives a `TaskRequest` and:
 2. Gathers relevant memory slices via `MemoryManager.queryRelevant()`.
 3. Resolves the agent's enabled skill eligibility pool, reads the project's declared delivery vocabulary (`ProjectVocabulary`), and narrows the pool for the current request — at most 12 tools for `task-scoped` agents and at most 24 for any policy.
 4. Builds a task profile via `TaskProfiler`, including whether the selected turn needs tool execution.
-5. Picks a model via `ModelRouter.selectModel()`.
+5. Picks a model via `ModelRouter.selectModel()`. A selection the local adapter would only echo (`LocalEchoAdapter.echoesInsteadOfAnswering`: the built-in `local/echo-1` placeholder, or any local model with no endpoint configured) counts as no model, and the turn is refused with `describeNoRoutableModel(ModelRouter.describeRoutingAvailability())` rather than answered with the echo.
 6. Builds callable schemas, accounting for their tokens in prompt budgets, while omitting the former duplicate skills prose.
 7. Composes immutable guardrails, the portable operating contract, the selected role prompt, and the shared plus agent-specific execution rubric.
 8. Builds a context bundle and dispatches execution, enforcing incomplete-delivery and verification gates.
@@ -321,7 +324,7 @@ Explicit user constraints also become a `TurnCapabilityEnvelope`. “Read-only�
 
 Commit staging stays within one approval-gated `git-commit` invocation. The optional `paths` parameter accepts at most 100 exact workspace-relative tracked or untracked paths, rejects `.`, traversal, absolute paths, control characters and pathspec wildcards, calls `git add -- <paths>`, then uses `git commit --only -- <paths>`. The second path boundary matters when the index was already dirty: unrelated staged entries remain staged and do not enter the new commit. `paths` is mutually exclusive with the legacy `stage_tracked`/`git add -u` mode; a staging failure ends the skill without committing, and `toolPolicy` includes the exact-path count in the approval summary.
 
-`AgentDefinition.skillPolicy` separates eligibility semantics from the skill IDs themselves. `task-scoped` is the safe default; an empty list admits built-ins only and custom/MCP skills must be named. `allowlist` preserves an exact enabled set, while `all` is the sole deliberate every-skill mode. The selector consumes explicit IDs, request intent, declared delivery vocabulary, and bounded session follow-through context, but it can only narrow the registry result and capability envelope. The selected schemas are the single model-facing capability description. Their serialized size participates in initial cost estimates, memory/session allocation, and every loop's completion headroom.
+`AgentDefinition.skillPolicy` separates eligibility semantics from the skill IDs themselves. `task-scoped` is the safe default; an empty list admits built-ins only and custom/MCP skills must be named (or granted to the chat by a person — see ToolGrants). `allowlist` preserves an exact enabled set, while `all` is the sole deliberate every-skill mode. The selector consumes explicit IDs, request intent, declared delivery vocabulary, and bounded session follow-through context, but it can only narrow the registry result and capability envelope. The selected schemas are the single model-facing capability description. Their serialized size participates in initial cost estimates, memory/session allocation, and every loop's completion headroom.
 
 Session follow-through is representation-independent. `selectTaskScopedSkills()` reads both the legacy session string and the goal, summary, decisions, and open threads in `SessionContextBundle`. When a direct Git instruction follows an unfinished workspace mutation, that signal selects the bounded workspace tools alongside Git commit/push; otherwise the model could publish but could not finish the source change the session told it to complete. This remains selection, not authority: the agent eligibility pool, turn capability envelope, TDD gate, and per-call approval still apply.
 
@@ -361,11 +364,23 @@ In-memory map of `AgentDefinition` objects. Supports `register()`, `unregister()
 ### SkillsRegistry (`src/core/skillsRegistry.ts`)
 
 In-memory map of `SkillDefinition` objects. Also supports:
-- `getSkillsForAgent()` — resolves an agent's enabled eligibility pool using `task-scoped`, `allowlist`, or `all` semantics. Missing legacy policies fail narrow: populated lists are allowlists; empty lists admit built-ins only.
+- `getSkillsForAgent(agent, grants?)` — resolves an agent's enabled eligibility pool using `task-scoped`, `allowlist`, or `all` semantics. Missing legacy policies fail narrow: populated lists are allowlists; empty lists admit built-ins only. The optional `grants` (the person's chat tool grants, see ToolGrants) **add** to that pool and nothing else: a server grant never re-admits an MCP tool the user switched off (a grant naming that one skill does), and a suspended skill is never admitted. `isSuspended(id)` and `isDisabledByUser(id)` expose the two states the grant logic keeps apart.
 - `enable(id)` / `disable(id)` — the user's toggle; `enable` throws if the skill has a failed scan, and also lifts a suspension.
 - `suspend(id, reason)` / `resume(id)` / `getSuspensionReason(id)` — the system's off switch, for a skill whose backing is unavailable (an MCP server that disconnected). Kept apart from `disable` so the two can never be confused: `resume` lifts a suspension and nothing else, so a reconnect cannot re-enable a skill the user turned off, and a suspension is never persisted. `isEnabled` is false while either applies.
 - `setScanResult(result)` / `getScanResult(id)` — store and retrieve security scan results.
 - `setDisabledIds(ids)` / `getDisabledIds()` — bulk restore/persist the user's disabled state. Suspensions are not included.
+
+### ToolGrants (`src/core/toolGrants.ts`, `src/views/toolGrantActions.ts`)
+
+Which installed tools chat may use beyond a built-in agent's own list. Every built-in agent is `task-scoped` with `skills: []`, which admits enabled built-in skills only, so a connected MCP server could read `connected • 14 tools` while no chat agent could call it, and `find-tool` (which searches the agent's eligible pool) could not name its tools. A grant is a person's decision to admit one tool source to a chat.
+
+- **Keys and scopes.** `mcp-server:<serverId>` and `skill:<skillId>`; scopes `session` (*This chat*: in memory per conversation, ended by a reload or deleting the chat), `project` (`workspaceState`, key `atlasmind.toolGrants.project`) and `global` (`globalState`, key `atlasmind.toolGrants.global`). **Never settings**, so a repository's `.vscode/settings.json` cannot grant itself a tool. `ToolGrantStore` (`grant`, `revoke`, `scopesFor`, `snapshot`, `list`, `clearSession`, `onDidChange`) takes an injected memento, refuses to overwrite a stored document written by a newer version, and caps each scope at 200.
+- **Admission only.** The Orchestrator reads grants for the turn's conversation (`chatSessionId`/`sessionId`) through the read-only `ToolGrantProvider` interface (`snapshot`, `serverName`, `suggestionsEnabled`), set with `Orchestrator.setToolGrantProvider()`, and passes them to `SkillsRegistry.getSkillsForAgent`. Granted tools are filtered through the same turn envelope and persona ceiling as every other tool; tool policy, approval, MCP tool pins and the provenance/taint gate are untouched. Agent handoff resolves the delegate's pool under the caller's grants and the intersection rule is unchanged.
+- **Inactive tools and suggestions.** `collectInactiveTools` lists installed tools the agent cannot use: MCP tools grouped under their server, custom non-built-in skills, and skills the user switched off — never suspended ones, and never a built-in an allowlist agent left out. `suggestToolGrants` is deterministic from a published term table, no model: a server or skill the request names is always offered, otherwise a tool whose name matches a distinctive word; one generic word alone suggests nothing; a match a tool already in the pool covers is suppressed; at most three chips. Suggestions are skipped on sub-tasks, Change Story turns and when `atlasmind.toolGrants.suggestInChat` is off, and arrive on `TaskResult.toolGrantSuggestions` (`ToolGrantSuggestion` in `types.ts`; transcript metadata `SessionToolGrantSuggestion` in `sessionConversation.ts`). `find-tool` is offered when inactive tools exist and names installed-but-inactive matches; on a full local miss it skips the Resource Discovery internet search.
+- **Acting on a grant** (`toolGrantActions.ts`): `resolveToolGrantSubject` resolves a key against the live MCP and skills registries (one MCP tool is only granted through its server); `applyToolGrant` grants *This chat* with no dialog and shows a modal for project/global naming the tools and saying approval still applies and the grant is stored on this machine, not in the repository (project needs an open folder); `revokeToolGrant`; `runManageChatToolAccess` (the `atlasmind.manageChatToolAccess` QuickPick flow); `describeChatAccess`. Webview and command arguments name a grant, never describe one.
+- **Surfaces.** Chat reply chips (`grantToolAccess` message), the native `@atlas` "Enable <label> for chat…" button, the **AtlasMind: Manage Chat Tool Access** command, the MCP Servers tree description (`connected • 14 tools • chat: off`) with its inline action, and the MCP Servers panel's *Chat access* row (`setChatAccess`). `AtlasMindContext.toolGrants` is created in `extension.ts`.
+
+Pure apart from the injected memento + unit-tested.
 
 ### Skill Drafting (`src/core/skillDrafting.ts`)
 
@@ -380,6 +395,8 @@ Utility helpers that build the prompt for Atlas-generated custom skill drafts, n
 ### ModelRouter (`src/core/modelRouter.ts`)
 
 Maintains a map of `ProviderConfig` objects plus provider health state. `selectModel()` accepts `RoutingConstraints`, an optional model whitelist, and an optional `TaskProfile`. It filters by required capabilities, task-profile gates, and provider health before scoring the remaining models using budget mode, speed mode, capability proxies, and task fit. `getModelInfo()` exposes pricing metadata for orchestration cost accounting.
+
+`selectModel()` never returns empty: with no candidate it substitutes `local/echo-1`. `selectBestModel()` returns `undefined` instead. When nothing is routable, `describeRoutingAvailability()` reports why, in terms of the installation rather than the turn. It applies the same availability checks as candidate selection (provider on, provider healthy, model routable, a chat model, not deprecated, not cooling down) and none of the per-turn gates. It returns which providers are switched off, which are unavailable, which list chat models but have none usable (`noUsableModels`), which list none (`noModelsListed`), plus `routableModels` and `coolingDown` counts. The echo placeholder is never counted. `describeNoRoutableModel()` turns that into the chat refusal. A property test asserts that any model `selectBestModel()` can return under any budget or speed belongs to a provider the summary counts as routable.
 
 `function_calling` normally remains a hard capability requirement. The one explicit alternative is delegated provider execution: `modelSatisfiesRequiredCapability()` accepts `ModelInfo.delegatedToolExecution` only when the same turn carries `RoutingConstraints.allowDelegatedToolExecution`. Discovery states capability; the live constraint states authority. Neither one is sufficient alone, so installing or discovering an ACP agent cannot silently make it eligible to act.
 
@@ -1244,6 +1261,50 @@ passes the container's real CPU allowance inward (`ATLASMIND_TEST_MAX_WORKERS` p
 and a matching `NODE_OPTIONS` heap cap), because the cgroup bounds what a suite *can* take while these tell it
 what to *ask for* — without them a job sees the host's CPU count and starts one worker per thread behind a
 much smaller quota.
+
+### CiGateQueue (`src/core/ciGateQueue.ts`, `src/cli/ciGateQueue.ts`)
+
+The machine-wide queue heavy CI work takes in turn. The resource plan admits a gate when capacity is free
+*now*, which two gates started a minute apart both see; this makes them take turns. The format is a shared
+convention and must not drift: the lock is a directory created with `mkdir` (atomic), `owner.txt` reads
+`<owner> - pid <pid> - started <ISO time>` stamped when the lock is **taken**, a lock older than the stale
+age (three hours) is taken over judged by **age only** (a pid seen across a container boundary is
+meaningless, so it is recorded and never consulted), a takeover runs only while holding `<lock>.takeover`
+and after re-checking that the lock is still stale and `owner.txt` unchanged, and release removes the lock
+only while `owner.txt` still holds the releasing holder's exact stamp. `node:fs`/`node:path` only.
+`LocalCiRunnerManager.start` waits for it after confirmation when `atlasmind.ci.gateQueue.lockPath` is set
+and holds it from before Docker is touched until the container exits; Stop while queued ends only the wait.
+`src/cli/ciGateQueue.ts` is the same lock as a command (`acquire`/`release` for GitHub Actions steps on a
+self-hosted runner, keeping the stamp in `$RUNNER_TEMP`; `run -- <cmd>` for a local gate, never through a
+shell): no-ops on a GitHub-hosted runner, fails closed on a self-hosted one with no
+`ATLASMIND_CI_GATE_LOCK`. `esbuild.config.mjs` bundles it into the committed, dependency-free
+`media/bin/atlasmind-ci-gate.mjs` other repositories copy; a test rebuilds it and fails when the committed
+file is stale or imports anything but Node built-ins.
+
+### RunnerVersionPin (`src/core/runnerVersionPin.ts`)
+
+Which runner version the pinned image holds and whether a person must review a newer one. The runner
+registers with `--disableupdate` (without it GitHub has an out-of-date ephemeral runner download and switch
+to a new binary inside the container as it takes a job, so the digest pin would not describe what ran).
+`REVIEWED_RUNNER_IMAGES` maps reviewed index and platform digests of `ghcr.io/actions/actions-runner` to
+versions (a tag or local derivative is `unknown-image`, never current); `assessRunnerVersionPin` compares
+with the latest release the caller read through `gh api repos/actions/runner/releases/latest`, warns when
+behind and says GitHub may stop assigning jobs once the newer release is past `RUNNER_UPDATE_GRACE_DAYS`
+(63, GitHub's documented window for runners with updates disabled). `runnerImageArchitectureMismatch`
+answers whether a reviewed image can run on the engine's architecture: an index digest covers every
+architecture whose manifest was reviewed with it, a per-platform digest only its own, and a missing one is a
+blocker before any pull. It never bumps a digest. Pure.
+
+### LocalCiTrustAnchor (`src/core/localCiTrustAnchor.ts`)
+
+An operator-chosen TLS-inspection root, verified before the runner trusts it: exactly one PEM certificate
+(a private key or bundle is refused), the SHA-256 fingerprint matches the separately set pin, CA, self-signed
+(an intermediate is refused) and in date. `buildLocalCiRunnerContainerArgs` then starts the container as
+root for one step only: the certificate arrives as one base64 line on stdin ahead of the token (never a host
+mount), is re-checked inside, installed with `update-ca-certificates`, and `setpriv` drops to `runner` before
+`config.sh`; only `SETUID`/`SETGID` are added back and `no-new-privileges` stays. Without an anchor the
+container shape is unchanged. `localCiCaBuildSecretArgs` hands the root to an image build as a BuildKit
+secret, never a build argument or context file. TLS verification is never disabled.
 
 ### TestResourceBudget (`src/core/testResourceBudget.ts`)
 
@@ -3263,6 +3324,8 @@ For audited bundled starters it also resolves `${extensionPath}` plus the three 
 
 ### McpServerRegistry (`src/mcp/mcpServerRegistry.ts`)
 
+The MCP Servers tree (`src/views/treeViews.ts`) shows each server's chat access in its description (`connected • 14 tools • chat: off`, or `chat: this project`, `chat: all projects`) and explains it in the tooltip; the inline **Manage Chat Tool Access** action opens the grant flow for that server. A connected server's tools reach chat only once a person grants the server (see ToolGrants).
+
 Manages `McpServerConfig` persistence (key: `atlasmind.mcpServers` in `globalState`) and live `McpClient` instances. On `connectServer()`: instantiates a client, calls `connect()`, then decides every discovered tool against its pin (`mcpToolPins.evaluateMcpToolPins`) and registers only the ones the pin rules allow as a `SkillDefinition` in `SkillsRegistry` (ID: `mcp:<serverId>:<toolName>`). The skill records the real description-scan result, and the model is shown a cleaned description capped at 1,000 characters. Every other tool lands in `McpServerState.heldTools`, and any skill registered from an earlier version of it is **unregistered**, not disabled. `approveHeldTool(serverId, heldId)` re-hashes the live tool against the reviewed version before it pins and registers anything. An optional sixth constructor argument, `onToolsHeld`, tells the extension so it can raise a notification. Pins live in `globalState` under `atlasmind.mcp.toolPins`, and are read after `loadFromStorage()` so a corrupt store can name the configured servers. They are not written back when a newer AtlasMind wrote them, and a server's pins are deleted with the server. A v1 store (0.488.0) is migrated on load and written back as v2 at once. On `disconnectServer()`: **suspends** (or, when removing, unregisters) the corresponding skills and clears the held list. A reconnect resumes the skills of the tools the pin rules registered, which restores exactly the enabled state they had: a skill the user disabled stays disabled, and a held tool's skill was unregistered, so it has nothing to resume. `connectAll()` is called non-blocking on activation; `disposeAll()` is called on deactivation.
 
 Credentials are kept out of `globalState`: env vars listed in `McpServerConfig.secretEnvKeys` have their **values** stored in VS Code `SecretStorage` (key `atlasmind.mcp.<serverId>.<KEY>`, injected via the constructor's optional `secrets` param), resolved and merged into the process env only inside `connectServer()`, and deleted on `removeServer()`. `setServerSecrets()` writes them; the persisted config holds only the key names. `detectAvailableServers()` scans the local environment and returns only servers whose launch runtime is actually present (each with a `reason`), for the guided setup wizard's **Scan my computer** step.
@@ -3703,6 +3766,7 @@ extension.ts
         ├── core/acpDelegation.ts   (subtask handover: git before/after record, approval-time checkpoint, pure)
         ├── core/agentRegistry.ts
         ├── core/skillsRegistry.ts
+        ├── core/toolGrants.ts      (chat tool grants: keys, scopes, inactive-tool listing, suggestion term table; read-only provider)
         ├── core/modelRouter.ts
         ├── core/skillDrafting.ts
         ├── core/taskProfiler.ts
@@ -3845,7 +3909,8 @@ All shared types live in `src/types.ts`. See the [type definitions](../src/types
 | `OrchestratorHooks.onDryRunRecord` | Called for every call a dry run simulated or its context backstop refused, with a `DryRunRecord` (fingerprint and redacted preview, never the arguments); the extension files it in `DryRunLedger` and the *AtlasMind Dry Run* channel, the CLI writes it to stderr |
 | `OrchestratorHooks.onTaskSettled` | Called with every task id the gate may have been asked about once a request finishes, on every path; the extension wires it to `ToolApprovalManager.clearTask` |
 | `ProjectRunSubTaskArtifact.provenance` / `ProjectRunSeedResult.provenance` | What a recorded subtask read, so a resumed run seeds its dependents from it. Sanitized on read by `projectRunHistory`; unreadable is dropped, and absent is unrecorded (third-party) |
-| `ToolApprovalDecision` | `allow-once`, `bypass-task`, `autopilot`, `acknowledge-source` (allow this category for the rest of the task after seeing the untrusted source — only accepted on a card that offered it), `deny` |
+| `ToolApprovalDecision` | `allow-once`, `allow-category` ("Allow all … for this task": this card's category for the rest of its task, below the ceiling — default on ordinary cards, never answers a fresh approval), `bypass-task`, `autopilot`, `acknowledge-source` (allow this category for the rest of the task after seeing the untrusted source — only accepted on a card that offered it), `deny` |
+| `SessionApprovalMode` | `ask` · `accept-edits` · `auto` · `bypass`, most careful first; each lets through everything the one before it does. `bypass` is the Autopilot state. Declared with what each lets through in `approvalModes.ts` |
 | `PromotionPlan` | Assembled promotion: ordered guarded steps, preflight `checks`, blockers, gate flags, and an optional `remediation` |
 | `PromotionRemediation` | "Resolve & run" offer for fixable failing checks: `resolves`, assessed `targetVersion`/`bumpLevel`/`bumpReason`, `editsChangelog`, `commits`, `summary` |
 

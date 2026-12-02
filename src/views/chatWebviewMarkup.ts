@@ -1751,6 +1751,32 @@ export function buildChatWebviewHtml(opts: { scriptUri: string; cspSource: strin
           border-color: var(--atlas-boundary);
         }
 ${QUICK_REPLY_CSS}
+        .tool-grant-offers {
+          flex: 1 0 100%;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          margin: 4px 0;
+        }
+        .tool-grant-offer {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 6px 8px;
+          padding: 6px 10px;
+          border-radius: 8px;
+          border: 1px dashed color-mix(in srgb, var(--atlas-edge-accent) 60%, var(--atlas-boundary));
+          font-size: 0.8rem;
+        }
+        /* Granted reads as solid rather than dashed, with the ✓ in the text; the
+           edge colour stays the one that clears 3:1 in every theme. */
+        .tool-grant-offer.is-granted {
+          border-style: solid;
+        }
+        .tool-grant-text {
+          flex: 1 1 240px;
+          color: var(--vscode-descriptionForeground, var(--vscode-foreground));
+        }
         .iteration-limit-actions {
           flex: 1 0 100%;
           width: min(100%, 680px);

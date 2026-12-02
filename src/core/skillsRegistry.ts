@@ -1,4 +1,5 @@
 import type { AgentDefinition, AgentSkillPolicy, SkillDefinition, SkillScanResult } from '../types.js';
+import { grantCoverage, type ToolGrantSnapshot } from './toolGrants.js';
 
 /**
  * Registry for skill definitions.
@@ -120,6 +121,16 @@ export class SkillsRegistry {
     return this.suspendedSkills.get(id);
   }
 
+  /** Whether the system suspended a skill (what backs it is unavailable). */
+  isSuspended(id: string): boolean {
+    return this.suspendedSkills.has(id);
+  }
+
+  /** Whether the user switched a skill off — their choice, unlike a suspension. */
+  isDisabledByUser(id: string): boolean {
+    return this.disabledSkills.has(id);
+  }
+
   /** Overwrite the user's disabled set (used during state restore from globalState). Suspensions are untouched. */
   setDisabledIds(ids: string[]): void {
     this.disabledSkills = new Set(ids);
@@ -145,8 +156,13 @@ export class SkillsRegistry {
   /**
    * Return the enabled skills eligible for a given agent before per-turn
    * relevance and capability narrowing.
+   *
+   * `grants` (see `toolGrants.ts`) adds what somebody granted chat for the
+   * current conversation, project or everywhere: an MCP server's registered
+   * tools, or one named skill. Admission only — the turn's envelope, a persona
+   * ceiling, tool policy and approval still apply to everything returned.
    */
-  getSkillsForAgent(agent: AgentDefinition): SkillDefinition[] {
+  getSkillsForAgent(agent: AgentDefinition, grants?: ToolGrantSnapshot): SkillDefinition[] {
     const policy = resolveAgentSkillPolicy(agent);
     const explicitlyNamed = [...new Set(agent.skills)]
       .map(id => this.skills.get(id))
@@ -157,7 +173,30 @@ export class SkillsRegistry {
         ? explicitlyNamed
         : this.listSkills().filter(skill => skill.builtIn === true && !isMcpSkill(skill));
 
-    return candidates.filter(s => this.isEnabled(s.id));
+    const eligible = candidates.filter(s => this.isEnabled(s.id));
+    if (!grants || grants.keys.size === 0) {
+      return eligible;
+    }
+    const eligibleIds = new Set(eligible.map(skill => skill.id));
+    const granted = this.listSkills().filter(skill => !eligibleIds.has(skill.id) && this.isAdmittedByGrant(skill, grants));
+    return [...eligible, ...granted];
+  }
+
+  /**
+   * A suspended skill is never admitted — no grant makes a disconnected server
+   * answer. A server grant does not re-admit a tool the user switched off; a
+   * grant naming that one skill does, for its scope, being the newer and
+   * narrower decision.
+   */
+  private isAdmittedByGrant(skill: SkillDefinition, grants: ToolGrantSnapshot): boolean {
+    if (this.suspendedSkills.has(skill.id)) {
+      return false;
+    }
+    const coverage = grantCoverage(grants, skill);
+    if (coverage === 'skill') {
+      return true;
+    }
+    return coverage === 'server' && !this.disabledSkills.has(skill.id);
   }
 }
 

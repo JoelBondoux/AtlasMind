@@ -19,6 +19,68 @@ Older entries below describe the software as it was at the time and are delibera
 
 ---
 
+## v0.528.3 -- Align pinned-transcription refusal test
+
+Aligned `tests/core/orchestrator.tools.test.ts`'s pinned-transcription refusal assertion with the `0.527.1` no-routable-model diagnostic message.
+
+## v0.528.2 -- Reviewed dependency updates
+
+Consolidated Dependabot updates for `@agentclientprotocol/sdk` (2.12.0), `ws` (8.23.1), and developer tooling (Node types, typescript-eslint, ESLint 10.16.0, Vitest 5.1.2, vsce 4.1.1, fast-check 4.11.0, jsdom 31.0.1).
+
+## v0.528.1 -- CODEOWNERS recognized in all supported locations
+
+Ownership evidence for the Project Score, branch review routing, and Director seeding now checks `.github/CODEOWNERS`, `CODEOWNERS`, and `docs/CODEOWNERS` in GitHub precedence order.
+
+## v0.528.0 -- A CI gate queue, a runner that never updates itself, a trusted proxy root (with arm64 support)
+
+Set `atlasmind.ci.gateQueue.lockPath` and the local runner waits for a machine-wide lock before it starts,
+holding it until its container exits; `media/bin/atlasmind-ci-gate.mjs` gives the same queue to any
+repository's self-hosted runner jobs and local gates. The runner registers with `--disableupdate`, pins
+runner 2.338.2 (covering both x64 and arm64 engines), and warns when GitHub has a newer release.
+`additionalCaFile` and `additionalCaSha256` trust a verified TLS-inspection root inside the container without
+a derived image.
+
+## v0.527.1 -- No model, no pretend answer
+
+When every model is switched off (all providers off, or every model behind a running LM Studio or Unsloth
+Studio switched off in AtlasMind), a chat turn used to be answered by the built-in `local/echo-1`
+placeholder, which repeated AtlasMind's own instructions back as if a model had written them. The turn now
+sends nothing and says which providers are switched off, which have every chat model switched off or list
+none, and which aren't set up or aren't responding. A fresh install is pointed at Model Providers rather
+than at a toggle. The Models view's provider summary reads **Not routable** when all of a provider's
+models are off, instead of "some child models are disabled".
+
+## v0.527.0 -- Far fewer approval prompts
+
+Twenty-two of AtlasMind's own tools asked for approval as if they were unknown external services, and
+neither Autopilot nor Bypass could silence them. Among them were diagnostics, framework detection,
+log reading and package scripts, so one "fix this" turn could raise around twenty cards. Every built-in
+tool is now classified on purpose. Local reads no longer ask. `npm-scripts` asks exactly what the same
+`npm run` through the terminal asks, and a test fails if a built-in ever falls back to the unknown-tool
+rule again.
+
+Approvals now come in four levels, and each one lets through everything the level before it does:
+
+- **Ask** follows `atlasmind.toolApprovalMode`.
+- **Accept edits** also lets through reads, file and memory changes in the workspace, and checks
+  (tests, lint, build, typecheck). Deleting still asks.
+- **Auto** adds a model reviewer for commits and package scripts.
+- **Bypass** lets everything through unless the agent reaches outside its task.
+
+Even under Bypass, AtlasMind asks before a change on another machine that can't be undone, and before
+any action that follows the agent reading untrusted content. Every ordinary card now offers **Allow all …
+for this task**, so one answer covers that kind of action until the task ends.
+`atlasmind.approvals.startupMode` sets the level each session starts at. It is read from your user
+settings only, and an untrusted workspace always starts at Ask.
+
+## v0.526.0 -- Chips to let chat use an installed tool
+
+A connected MCP server used to read "connected" while no chat agent could call it. Now, when a
+request could use one (or a custom or switched-off skill), the reply offers *This chat*, *This
+project* and *All projects* chips, `find-tool` names it instead of searching the internet, and the
+MCP tree and panel show each server's chat access. Grants live in VS Code state, never in settings,
+and every call still goes through approval.
+
 ## v0.525.1 -- Windows roadmap sync line-ending fix
 
 Roadmap synchronization now ignores CRLF vs LF line-ending differences when checking `sync-state.json` for changes.
@@ -27,6 +89,8 @@ Roadmap synchronization now ignores CRLF vs LF line-ending differences when chec
 
 Review and reconcile Markdown roadmap edits and linked GitHub issue completion in either direction.
 Dashboard startup no longer proposes archived checklist rows as backlog items.
+
+---
 
 ## v0.524.0 -- Plainer words, one local CI output channel
 

@@ -1,4 +1,5 @@
 import { EnvironmentManager } from './core/environmentManager.js';
+import { ToolGrantStore } from './core/toolGrants.js';
 import { ACP_DELEGATED_EDIT_CHECKPOINT_TOOL } from './core/acpDelegation.js';
 import { resolveWithinWorkspace } from './core/workspaceBoundary.js';
 import { egressFetch, toSkillHttpResult } from './core/egressFetch.js';
@@ -138,6 +139,12 @@ import { shouldSyncDownloadableCatalogue, syncLocalModelCatalog } from './provid
 import type { DiscoveredModel } from './providers/adapter.js';
 import type { AgentDefinition, MemoryEntry, ModelInfo, ModelStruggleState, ProviderConfig, ProviderId, SandboxSessionHandle, SkillDefinition, SkillExecutionContext, SkillScanResult, ToolApprovalGateMeta } from './types.js';
 import { ToolApprovalManager } from './core/toolApprovalManager.js';
+import {
+  describeCategoryForApproval,
+  describeWhyStillAsking,
+  readStartupApprovalMode,
+  SESSION_APPROVAL_LEVELS,
+} from './core/approvalModes.js';
 import { RemoteControlServer } from './remote/remoteControlServer.js';
 
 const execFileAsync = promisify(execFile);
@@ -260,6 +267,12 @@ export interface AtlasMindContext {
   modelsRefresh: vscode.EventEmitter<void>;
   scannerRulesManager: ScannerRulesManager;
   mcpServerRegistry: McpServerRegistry;
+  /**
+   * What chat may use beyond each agent's own skills — an MCP server's tools, a
+   * custom skill, a switched-off skill — for one chat, this project, or all
+   * projects. Never stored in settings, so a repository cannot grant itself one.
+   */
+  toolGrants: ToolGrantStore;
   /** Agentic Resource Discovery — finder registry, protocol client, and installer. */
   ardRegistry: ArdRegistry;
   ardClient: ArdClient;
@@ -2709,6 +2722,21 @@ async function bootstrapAtlasMind(
     }
 
     const toolApprovalManager = new ToolApprovalManager();
+    // The level this session starts at — your user setting only, and Ask in an
+    // untrusted workspace (`readStartupApprovalMode`). Setting it is the
+    // deliberate act, so starting there raises no further confirmation.
+    {
+      const startup = readStartupApprovalMode(
+        vscode.workspace.getConfiguration('atlasmind').inspect<unknown>('approvals.startupMode'),
+        vscode.workspace.isTrusted,
+      );
+      if (startup.mode !== 'ask') {
+        toolApprovalManager.setApprovalMode(startup.mode);
+      }
+      if (startup.note) {
+        outputChannel.appendLine(`[AtlasMind approvals] ${startup.note}`);
+      }
+    }
     // What dry runs would have done this session: memory only, fingerprints and
     // redacted previews, mirrored into an output channel created on first use so
     // somebody who never turns dry run on never sees an empty one.
@@ -2788,7 +2816,7 @@ async function bootstrapAtlasMind(
       if (policy.category === 'terminal-write' && !configuration.get<boolean>('allowTerminalWrite', false)) {
         return {
           approved: false,
-          reason: 'Terminal write commands are disabled. Enable atlasmind.allowTerminalWrite to permit them.',
+          reason: `Terminal write commands are disabled, so AtlasMind did not ${policy.summary}. Enable atlasmind.allowTerminalWrite to permit them.`,
         };
       }
 
@@ -2872,7 +2900,7 @@ async function bootstrapAtlasMind(
         return { approved: true };
       }
 
-      if (toolApprovalManager.shouldBypass(taskId, policy)) {
+      if (toolApprovalManager.shouldBypass(taskId, policy, toolName)) {
         return { approved: true };
       }
 
@@ -2896,6 +2924,7 @@ async function bootstrapAtlasMind(
       }
 
       const bypassCeilingReason = startupModules.toolBypassCeiling(policy);
+      const stillAsking = describeWhyStillAsking(toolApprovalManager.getApprovalMode(), policy);
       void import('./views/chatPanel.js').then(({ revealPreferredChatSurface }) => revealPreferredChatSurface({ preserveFocus: true }));
       const choice = await toolApprovalManager.requestApproval({
         taskId,
@@ -2903,14 +2932,15 @@ async function bootstrapAtlasMind(
         category: policy.category,
         risk: policy.risk,
         summary: policy.summary,
+        ...(stillAsking ? { detail: stillAsking } : {}),
+        // A ceiling card keeps the four choices it always had: "Allow all …
+        // for this task" would be a grant the ceiling then refuses to honour.
         ...(bypassCeilingReason
-          ? {
-            detail: `This action always requires explicit approval, even when Bypass Approvals or Autopilot is enabled. ${bypassCeilingReason}`,
-          }
-          : {}),
+          ? { allowedDecisions: ['allow-once', 'bypass-task', 'autopilot', 'deny'] }
+          : { decisionLabels: { 'allow-category': `Allow all ${describeCategoryForApproval(policy.category)} for this task` } }),
       }, { kind: 'tool', name: toolName, args, policy, intent: toolApprovalManager.getTaskIntent(taskId) });
 
-      if (choice === 'allow-once') {
+      if (choice === 'allow-once' || choice === 'allow-category') {
         return { approved: true };
       }
 
@@ -3621,6 +3651,21 @@ async function bootstrapAtlasMind(
       };
     });
 
+    // What chat may use beyond each agent's own skills. Workspace and global
+    // state, never settings: a repository's .vscode/settings.json must not be
+    // able to grant itself a tool. The orchestrator gets reads only.
+    const toolGrants = new ToolGrantStore({
+      workspaceState: context.workspaceState,
+      globalState: context.globalState,
+    });
+    orchestrator.setToolGrantProvider({
+      snapshot: sessionId => toolGrants.snapshot(sessionId),
+      serverName: serverId => mcpServerRegistry.listServers().find(state => state.config.id === serverId)?.config.name,
+      suggestionsEnabled: () => vscode.workspace.getConfiguration('atlasmind').get<boolean>('toolGrants.suggestInChat', true) !== false,
+    });
+    // The MCP tree shows each server's chat access, so it redraws on a change.
+    context.subscriptions.push(toolGrants.onDidChange(() => { skillsRefresh.fire(); }));
+
     atlasContext = {
       orchestrator,
       dataPrivacyManager,
@@ -3636,6 +3681,7 @@ async function bootstrapAtlasMind(
       modelsRefresh,
       scannerRulesManager,
       mcpServerRegistry,
+      toolGrants,
       ardRegistry,
       ardClient,
       ardInstaller,
@@ -5420,8 +5466,9 @@ function updateAutopilotStatusBar(
   toolApprovalManager: ToolApprovalManager,
 ): void {
   const mode = toolApprovalManager.getApprovalMode();
-  statusBar.text = `$(shield) Approvals: ${mode === 'auto' ? 'Auto' : mode === 'bypass' ? 'Bypass' : 'Ask'}`;
-  statusBar.tooltip = 'Choose Ask, Auto (model-reviewed), or Bypass for this extension session.';
+  const level = SESSION_APPROVAL_LEVELS.find(entry => entry.mode === mode) ?? SESSION_APPROVAL_LEVELS[0];
+  statusBar.text = `$(shield) Approvals: ${level.label}`;
+  statusBar.tooltip = `Approvals: ${level.label}. Lets through: ${level.letsThrough} Still asks: ${level.stillAsks} Click to choose Ask, Accept edits, Auto or Bypass.`;
   statusBar.backgroundColor = mode === 'ask' ? undefined : new vscode.ThemeColor('statusBarItem.warningBackground');
   statusBar.show();
 }

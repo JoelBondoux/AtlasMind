@@ -1,5 +1,11 @@
 # Contributing
 
+The v0.528.2 dependency review moves the ACP SDK to 2.12.0 (still stable protocol v1 through the
+app API; run the ACP agent tests when touching it), ws to 8.23.1, and the Node types, ESLint,
+Vitest coverage, vsce, fast-check and jsdom tooling together, with Vitest aligned to its coverage
+plugin at 5.1.2. Reviewed versions are listed in
+[development guidance](https://github.com/JoelBondoux/AtlasMind/blob/develop/docs/development.md#reviewed-dependency-updates).
+
 The v0.516.7 follow-up uses ESLint 10.14.0 after reviewing the new dependency PR #276.
 Historical secret-scan exceptions pin individual reviewed findings; see [Security](Security.md).
 
@@ -47,7 +53,7 @@ extensions because VS Code 1.137.0 with Copilot Chat 0.65.0 has an open exit-cod
 
 ```bash
 npm run watch        # Watch mode — what you want during development
-npm run compile      # Full build: desktop, web type-check, and web bundle
+npm run compile      # Full build: desktop, web type-check, web bundle, and the committed media/ bundles (highlighter, CI gate queue step)
 npm test             # All tests
 npm run lint         # ESLint
 npm run typecheck:tests # Type-check the tests (the build config only covers src/)

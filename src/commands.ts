@@ -22,7 +22,12 @@ import { describeInstallPlan } from './ard/ardInstaller.js';
 import { hideModelSidebarEntry, type ModelSidebarHiddenEntry } from './views/modelSidebarVisibility.js';
 import { resolveAgentSkillPolicy } from './core/skillsRegistry.js';
 import { PROJECT_DASHBOARD_VIEW_TYPE } from './views/webviewUtils.js';
-import { SESSION_APPROVAL_MODES, type SessionApprovalMode } from './core/approvalModes.js';
+import {
+  readStartupApprovalMode,
+  SESSION_APPROVAL_LEVELS,
+  SESSION_APPROVAL_MODES,
+  type SessionApprovalMode,
+} from './core/approvalModes.js';
 
 const SKILL_LEARNING_WARNING =
   'Experimental skill learning uses model tokens and may generate incorrect or unsafe code. ' +
@@ -157,6 +162,7 @@ async function openRecommendedMcpAddWorkspace(atlas: AtlasMindContext, server: R
       statusKind,
       statusMessage,
     },
+    { toolGrants: atlas },
   );
 }
 
@@ -1124,29 +1130,41 @@ export function registerCommands(
     vscode.commands.registerCommand('atlasmind.setApprovalMode', async (requested?: unknown) => {
       const atlas = requireAtlas();
       if (!atlas) { return; }
+      const current = atlas.toolApprovalManager.getApprovalMode();
+      const labelOf = (value: SessionApprovalMode) => SESSION_APPROVAL_LEVELS.find(level => level.mode === value)?.label ?? value;
       const mode = typeof requested === 'string' && SESSION_APPROVAL_MODES.includes(requested as SessionApprovalMode)
         ? requested as SessionApprovalMode
         : requested === undefined
-          ? (await vscode.window.showQuickPick([
-            { label: 'Ask', description: 'Use your configured approval policy', mode: 'ask' as const },
-            { label: 'Auto — approve for me', description: 'A separate model reviews eligible actions; uncertainty asks you', mode: 'auto' as const },
-            { label: 'Bypass', description: 'Skip eligible prompts for this extension session', mode: 'bypass' as const },
-          ], { title: 'AtlasMind approval mode', placeHolder: `Current: ${atlas.toolApprovalManager.getApprovalMode()}` }))?.mode
+          ? (await vscode.window.showQuickPick(SESSION_APPROVAL_LEVELS.map(level => ({
+            label: level.mode === current ? `$(check) ${level.label}` : level.label,
+            description: level.letsThrough,
+            detail: `Still asks: ${level.stillAsks}`,
+            mode: level.mode,
+          })), { title: 'AtlasMind approvals — each level lets through everything the one above it does', placeHolder: `Current: ${labelOf(current)}` }))?.mode
           : undefined;
       if (!mode) { return; }
       if (mode !== 'ask') {
-        if (atlas.toolApprovalManager.getApprovalMode() === mode) { return; }
-        const answer = await vscode.window.showWarningMessage(`Enable ${mode === 'auto' ? 'Auto approvals' : 'Bypass approvals'} for this session?`, {
+        if (current === mode) { return; }
+        const level = SESSION_APPROVAL_LEVELS.find(entry => entry.mode === mode);
+        const startup = readStartupApprovalMode(
+          vscode.workspace.getConfiguration('atlasmind').inspect?.<unknown>('approvals.startupMode'),
+          vscode.workspace.isTrusted !== false,
+        ).mode;
+        const answer = await vscode.window.showWarningMessage(`Switch approvals to ${labelOf(mode)} for this session?`, {
           modal: true,
-          detail: (mode === 'auto'
-            ? 'A separate model call reviews eligible actions against the requested task. These calls use your configured synthesis routing, normal privacy controls and model budget, and may cost tokens. Uncertain, unavailable or invalid reviews ask you instead.'
-            : 'Eligible tool actions proceed without a review or another approval prompt, including workspace changes and permitted commands. This can change or delete local files.')
-            + '\n\nApplies to this extension session, including enabled Workflow actions at effective level auto. It does not enable disabled capabilities or waive explicit-only actions, fresh approvals after untrusted content, protected branches, release gates, or dry run. Choose Ask to revoke the session grants. Restarting also resets to Ask.',
+          detail: `Lets through: ${level?.letsThrough ?? ''}\nStill asks: ${level?.stillAsks ?? ''}\n\n`
+            + (mode === 'auto'
+              ? 'The reviewer is a separate model call using your configured synthesis routing, normal privacy controls and model budget, and may cost tokens. Uncertain, unavailable or invalid reviews ask you instead.\n\n'
+              : mode === 'accept-edits'
+                ? 'Checks run the repository\'s own scripts, which this level also lets the agent edit. File writes, edits and patches are checkpointed first, so Roll Back can undo them; deleting still asks.\n\n'
+                : 'This can change or delete local files and run permitted commands without asking.\n\n')
+            + 'No level enables a capability that is switched off, or waives explicit-only actions, fresh approvals after untrusted content, protected branches, release gates or dry run. '
+            + `Choose Ask to revoke the session grants. A restart returns to ${labelOf(startup)} (atlasmind.approvals.startupMode).`,
         }, 'Enable for this session');
         if (answer !== 'Enable for this session') { return; }
       }
       atlas.toolApprovalManager.setApprovalMode(mode);
-      void vscode.window.showInformationMessage(`AtlasMind approvals: ${mode}.`);
+      void vscode.window.showInformationMessage(`AtlasMind approvals: ${labelOf(mode)}.`);
     }),
     vscode.commands.registerCommand('atlasmind.toggleAutopilot', () => {
       const atlas = requireAtlas();
@@ -1380,7 +1398,18 @@ export function registerCommands(
         atlas.extensionContext,
         atlas.mcpServerRegistry,
         () => atlas.skillsRefresh.fire(),
+        undefined,
+        { toolGrants: atlas },
       );
+    }),
+
+    // Which installed tools chat may use beyond each agent's own skills. Takes
+    // a grant key (chat buttons), an MCP server tree item, or nothing.
+    vscode.commands.registerCommand('atlasmind.manageChatToolAccess', async (target?: unknown, options?: unknown) => {
+      const atlas = requireAtlas();
+      if (!atlas) { return; }
+      const { runManageChatToolAccess } = await import('./views/toolGrantActions.js');
+      await runManageChatToolAccess(atlas, target, options);
     }),
 
     // ── Agentic Resource Discovery (ARD) ─────────────────────────
@@ -2599,8 +2628,13 @@ export async function buildModelSummary(
     sections.push(`**Listed but not routable:** ${heldBack.join(' ')}`);
   }
 
-  if (item.partiallyEnabled) {
-    sections.push('**Mixed state:** Some child models are disabled');
+  // "Some" read as reassurance when the answer was "all": a provider whose every
+  // model is switched off is enabled in name only, and the router cannot pick
+  // anything on it.
+  if (item.partiallyEnabled && enabledModels === 0) {
+    sections.push(`**Not routable:** all ${provider.models.length} models on this provider are switched off, so AtlasMind cannot route to any of them. Switch one back on in the Models view.`);
+  } else if (item.partiallyEnabled) {
+    sections.push(`**Mixed state:** ${provider.models.length - enabledModels} of ${provider.models.length} models are switched off`);
   }
 
   if (profile) {

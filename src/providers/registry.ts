@@ -147,9 +147,8 @@ export class LocalEchoAdapter implements ProviderAdapter {
   ) {}
 
   async complete(request: CompletionRequest): Promise<CompletionResponse> {
-    const endpoints = this.resolveEndpoints();
-    const configuredEndpoint = resolveLocalEndpointForModel(request.model, endpoints) ?? endpoints[0];
-    if (configuredEndpoint && !isBuiltinLocalEchoModel(request.model)) {
+    const configuredEndpoint = this.answeringEndpoint(request.model);
+    if (configuredEndpoint) {
       return this.completeWithLocalEndpoint(configuredEndpoint, request);
     }
 
@@ -165,6 +164,28 @@ export class LocalEchoAdapter implements ProviderAdapter {
       outputTokens: estimateTokens(content),
       finishReason: 'stop',
     };
+  }
+
+  /**
+   * Whether `complete` would repeat the prompt back for this model rather than
+   * ask a real one: the built-in `echo-1` placeholder, or any model when no
+   * endpoint is configured.
+   *
+   * The Orchestrator asks before a chat turn, because an echo shown as an
+   * answer is worse than a refusal: the operator reads AtlasMind's own
+   * instructions back as if a model had said them. Derived from the same
+   * resolution `complete` uses, so the question and the behaviour cannot drift.
+   */
+  echoesInsteadOfAnswering(modelId: string): boolean {
+    return this.answeringEndpoint(modelId) === undefined;
+  }
+
+  private answeringEndpoint(modelId: string): LocalEndpointConfig | undefined {
+    if (isBuiltinLocalEchoModel(modelId)) {
+      return undefined;
+    }
+    const endpoints = this.resolveEndpoints();
+    return resolveLocalEndpointForModel(modelId, endpoints) ?? endpoints[0];
   }
 
   async listModels(): Promise<string[]> {

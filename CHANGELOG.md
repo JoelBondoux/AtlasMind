@@ -6,6 +6,188 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.528.3] - 2026-12-02
+
+### Fixed
+
+- Aligned `tests/core/orchestrator.tools.test.ts`'s pinned-transcription refusal assertion with the `0.527.1` no-routable-model diagnostic message.
+
+## [0.528.2] - 2026-12-01
+
+### Fixed
+
+- Consolidated reviewed Dependabot updates (PRs #300, #301, and #304, superseding #297):
+  `@agentclientprotocol/sdk` `^2.12.0`, `ws` `^8.23.1`, `@types/node` `^26.6.11`,
+  `@typescript-eslint/eslint-plugin` `^8.74.0`, `@vitest/coverage-v8` `^5.1.2`, `vitest` `^5.1.2`,
+  `@vscode/vsce` `^4.1.1`, `eslint` `^10.16.0`, `fast-check` `^4.11.0`, and `jsdom` `^31.0.1`, plus
+  a `cross-spawn` `^7.1.2` override patching `GHSA-ghv9-86vm-4v8m` (zero high/critical production audit findings).
+  Updated `tests/output-schema-drift.test.ts` to pin Vitest `^5.1`.
+
+## [0.528.1] - 2026-12-01
+
+### Fixed
+
+- Ownership evidence for the Project Score, branch review routing, and Director seeding now checks `.github/CODEOWNERS`, `CODEOWNERS`, and `docs/CODEOWNERS` in GitHub precedence order via `readWorkspaceCodeowners`.
+
+## [0.528.0] - 2026-12-01
+
+### Added
+
+- A machine-wide CI gate queue. The local runner was admitted by free resources alone, so two gates (or a
+  gate and a runner job) started a minute apart could both run on one computer. With
+  `atlasmind.ci.gateQueue.lockPath` set, the runner (both the Pipeline route and the reviewed-PR route)
+  waits its turn after you confirm, shows who holds the queue, and holds it from before Docker is touched
+  until its container exits. The lock follows a shared convention so it interoperates with other projects'
+  gates and with people working by hand: an atomic `mkdir` directory with an `owner.txt` of
+  `<owner> - pid <pid> - started <ISO time>` stamped when it is taken, takeover of a lock older than
+  `atlasmind.ci.gateQueue.staleHours` (3) judged by age only and only under `<lock>.takeover` after a
+  re-check, and release only of the holder's own stamp (`src/core/ciGateQueue.ts`).
+- `media/bin/atlasmind-ci-gate.mjs`: the same queue as a dependency-free step for any repository.
+  `acquire` / `release` (with `if: always()`) bracket a heavy job on a persistent self-hosted runner, do
+  nothing on a GitHub-hosted runner and fail closed on a self-hosted runner with no
+  `ATLASMIND_CI_GATE_LOCK`; `run -- <command>` holds the queue around a local gate. Built from
+  `src/cli/ciGateQueue.ts` by `esbuild.mjs` and committed; a test fails when the committed file is stale.
+- A trusted TLS-inspection root without a derived image. `atlasmind.ci.localRunner.additionalCaFile` and
+  `additionalCaSha256` name a public root certificate and the fingerprint it must match. AtlasMind checks it
+  is exactly one certificate (a private key is refused), matches the pin, is a self-signed CA and is in
+  date, sends it over the container's stdin (never a host mount), re-checks it inside, adds it to the
+  container's trust store and drops to the runner user before registering. Only `SETUID`/`SETGID` are added
+  back and `no-new-privileges` stays on; TLS verification is never turned off. Builds get the root only as a
+  BuildKit secret (`src/core/localCiTrustAnchor.ts`).
+- A runner version check. Inspecting the runner reads GitHub's latest runner release and warns when the
+  pinned digest is behind it, naming the command to verify the newer digest, and says GitHub may stop
+  assigning jobs once the newer release is more than 63 days old (`src/core/runnerVersionPin.ts`).
+- `docs/design-docker-capable-runner-profile.md`: a design note (no code) for an opt-in runner whose jobs
+  may start their own database containers, with the trade-off and the lessons from building one by hand.
+
+### Changed
+
+- The runner registers with `--disableupdate`. Without it GitHub has an out-of-date ephemeral runner
+  download a new release into its container and switch to it as it takes a job, so the job ran on a binary
+  nobody reviewed rather than the pinned digest, and a failed update left the job unclaimed.
+- The default runner image is GitHub's runner **2.338.2**
+  (`ghcr.io/actions/actions-runner@sha256:6d0b2d80…c31300`, verified against the registry on 2026-11-27),
+  replacing 2.336.0, which GitHub would stop assigning jobs to once updates were disabled.
+- `docs/local-ci-and-safe-runners.md` replaces the hand-built CA image with the two settings, explains the
+  self-update decision and documents the queue and its GitHub Actions step.
+
+### Fixed
+
+- An arm64 engine is no longer refused the shipped runner image. The default is runner 2.338.2's
+  multi-architecture index digest, which pins the reviewed arm64 manifest as well as the x64 one, but the
+  architecture check still treated it as x64-only and blocked Apple-silicon and arm64-Linux machines with a
+  "pin the arm64 digest" message. The check now reads which architectures each reviewed image covers from
+  `REVIEWED_RUNNER_IMAGES` (`runnerImageArchitectureMismatch`): an index covers every architecture whose
+  manifest was reviewed, a per-platform digest covers only its own, and an architecture with no reviewed
+  manifest (for example arm64 on the older 2.336.0 pin) is still reported before any pull, naming the
+  setting and the `imagetools inspect` command.
+
+## [0.527.1] - 2026-12-01
+
+### Fixed
+
+- A chat turn with no model to route to no longer answers with the built-in `local/echo-1`
+  placeholder. With every provider switched off, or every model behind a reachable LM Studio or
+  Unsloth Studio switched off in AtlasMind, the turn used to "succeed" on the echo adapter. That
+  adapter repeats the last message it was given, so AtlasMind's own continuation instructions were
+  shown as the answer. The turn now sends nothing and says why: which providers are switched off,
+  which are on but have every chat model switched off or list none, how many models are paused
+  after a failure, and how many providers are not set up or not responding. A fresh install is told
+  to set up a provider rather than to switch something back on.
+- The Models view's provider summary no longer says "Mixed state: Some child models are disabled"
+  when none are enabled. A provider with every model switched off now reads **Not routable**, and a
+  partial one says how many of its models are off.
+
+## [0.527.0] - 2026-12-01
+
+### Fixed
+
+- Twenty-two built-in skills asked for approval as though they were unidentified external tools,
+  and Autopilot and Bypass could not answer them. None was named by the tool classifier, so each
+  fell through to the name-based fallback, whose answer for a name with no read verb is the one
+  category no bypass may waive. That covered local reads (`diagnostics`, `framework-detect`,
+  `log-file-tail`, `code-symbols`, `workspace-observability`, `terminal-read`,
+  `vscode-extensions`) and local runs (`npm-scripts`, `test-run`), so a single "fix this" turn
+  could raise about twenty approval cards, `npm-scripts` alone once per call. Every built-in is now
+  classified on purpose, and a test fails if one ever reaches the fallback again. The local reads
+  no longer ask. `npm-scripts` grades exactly as the same command through `terminal-run` does.
+  `test-run` is a check, like `npm test`. Fetches, web searches, Resource Discovery and the editor
+  browser are remote reads: they still ask under the default policy, but Bypass and "Allow all"
+  can now answer them. An HTTP request that can change the other end still always asks.
+- The CLI could not use AtlasMind's own local read tools (`diagnostics`, `framework-detect` and the
+  rest), because it refused them as external tools. It now allows them as reads.
+
+### Added
+
+- **Approval levels.** **AtlasMind: Set Approval Mode**, the chat's approvals button, the status bar
+  and Project Dashboard → Workflow now offer four levels. Each one lets through everything the level
+  before it does:
+  - **Ask** follows `atlasmind.toolApprovalMode`.
+  - **Accept edits** also lets through reads, changes to files and memory in the workspace, and
+    checks (tests, lint, build, typecheck). Deleting still asks.
+  - **Auto** adds a model reviewer for commits and package scripts.
+  - **Bypass** lets everything through unless the agent reaches outside its task.
+
+  At every level, a change on another machine that cannot be undone still asks, and so does any
+  action after the task read untrusted content. A path outside the workspace is still refused,
+  and a capability that is switched off stays off.
+- **"Allow all … for this task"** on every ordinary approval card, for example "Allow all file
+  changes for this task". One answer covers that kind of action for the rest of the task. It
+  cannot reach past the cards that always ask, and it is cleared when the task ends.
+- `atlasmind.approvals.startupMode`: the level each session starts at (`ask` by default). Only your
+  user settings are read, so a repository cannot start you in Bypass, and an untrusted workspace
+  always starts at Ask.
+- An approval card raised while a level other than Ask is active says why that level is still
+  asking.
+
+### Changed
+
+- **Auto** now lets file edits and checks through without a model review, because it includes
+  Accept edits. The reviewer still judges commits and, newly, package scripts and formatter runs.
+- Starting a debug configuration or evaluating in a live debug session runs code, so it now
+  follows `atlasmind.allowTerminalWrite` like every other way of running code. Listing debug
+  configurations and sessions is a read.
+- `code-format` is graded as the formatter command it runs (a terminal write), because `npx` may
+  download the formatter first.
+- When a terminal write is refused because `atlasmind.allowTerminalWrite` is off, the refusal now
+  names the action it stopped.
+
+## [0.526.0] - 2026-12-01
+
+### Added
+
+- **Chat tool grants.** Every built-in agent admits enabled built-in skills only, so a connected
+  MCP server read "connected • 14 tools" in the sidebar while no chat agent could call any of its
+  tools — `find-tool` could not name them, and a turn asked about the Git MCP server searched
+  Resource Discovery and reported that none existed. A grant (`src/core/toolGrants.ts`) admits an
+  MCP server's registered tools, a custom skill, or a skill you switched off, for **this chat**
+  (in memory, ends with the window), **this project** (VS Code workspace state) or **all projects**
+  (global state). Grants are never stored in settings, so a repository cannot grant itself a tool.
+  A grant admits only: the turn's capability envelope, persona ceilings, tool policy, approval, MCP
+  pins and the provenance gate all still apply, and a server grant never re-admits a tool you
+  switched off.
+- **Chips under a reply.** When a request could use an installed tool chat may not use yet, the
+  reply offers it with three chips — *This chat*, *This project*, *All projects*. A chip is offered
+  only for a tool granting would make callable on that turn; a server you name is always offered,
+  while a match a built-in already covers ("commit" against the Git server's `git_commit`) is not.
+  *This chat* grants at once; the wider scopes confirm in a modal that names the tools. Native
+  `@atlas` chat shows one **Enable … for chat…** button per suggestion. Off with
+  `atlasmind.toolGrants.suggestInChat`; grants already made keep working.
+- **AtlasMind: Manage Chat Tool Access** (`atlasmind.manageChatToolAccess`), from the palette or the
+  MCP Servers tree's inline action: grant or remove a server's chat access at any scope.
+
+### Changed
+
+- `find-tool` names an installed-but-inactive tool that matches the model's search, on every
+  search, and on a miss returns that instead of searching Resource Discovery — installed beats the
+  internet. The model is told the tool exists and must not be reported missing.
+- The MCP Servers tree shows each server's chat access (`connected • 14 tools • chat: off`), with
+  an explanation in the tooltip; the MCP Servers panel adds a **Chat access** row to every server
+  card with *Allow in this project*, *Allow in all projects* and *Turn off*, an *available to chat*
+  badge, and hero text that no longer implies connected tools are usable in chat.
+- An agent handoff resolves the delegate's pool under the caller's grants; the intersection rule is
+  unchanged, so a grant reaches no further through a handoff than the caller itself could.
+
 ## [0.525.1] - 2026-12-01
 
 ### Fixed

@@ -1,9 +1,12 @@
 # Configuration
 
-The session selector (Ask, Auto, Bypass) is separate from saved settings. Use **AtlasMind: Set Approval
-Mode**, chat or Workflow to select it. Ask uses the configured policy; Auto invokes a reviewer;
-Bypass grants eligible prompts. Existing capabilities and workflow limits remain; restart resets to
-Ask. A repository cannot select a more permissive session mode for the operator.
+The approval level (Ask, Accept edits, Auto, Bypass) is chosen per session with **AtlasMind: Set
+Approval Mode**, chat, the status bar or Workflow. Each level lets through everything the one before it
+does. Ask uses `atlasmind.toolApprovalMode`. Accept edits adds workspace edits and checks. Auto adds a
+reviewer for commits and package scripts. Bypass lets everything through except an irreversible remote
+change and an action after untrusted content. A session starts at `atlasmind.approvals.startupMode`,
+which only your user settings can set, so a repository cannot pick a more permissive level for you.
+Switched-off capabilities and workflow limits still apply at every level.
 
 **Every AtlasMind setting, what it does, and what to set it to.**
 
@@ -27,7 +30,8 @@ Start here. If you change nothing else, change these.
 | `atlasmind.budgetMode` | `balanced` | `cheap` prefers local models and subscriptions. `auto` lets task difficulty decide. `expensive` always reaches for the best model available |
 | `atlasmind.speedMode` | `balanced` | `fast` for quick answers, `considered` when you'd rather it thought properly |
 | `atlasmind.dailyCostLimitUsd` | `0` | Set a number you're comfortable with. AtlasMind warns you at 80% and stops at 100%. `0` means no limit |
-| `atlasmind.toolApprovalMode` | `ask-on-write` | How often you get asked. See the note below — the four modes are not one ladder |
+| `atlasmind.toolApprovalMode` | `ask-on-write` | How often you get asked at the Ask level. See the note below — these four modes are not one ladder |
+| `atlasmind.approvals.startupMode` | `ask` | The level each session starts at. These four *are* a ladder: `accept-edits` adds workspace edits and checks, `auto` a reviewer for commits and scripts, `bypass` everything but an irreversible remote change or an action after untrusted content. User settings only |
 | `atlasmind.autoVerifyAfterWrite` | `true` | Leave this on. It runs your own checks after every change |
 | `atlasmind.ssotPath` | `project_memory` | Where project memory lives. Change it only if that folder name clashes with something |
 | `atlasmind.producerReport.publishEnabled` | `false` | Lets the producer report be prepared for GitHub Pages. **A Pages site is public even from a private repository** — access control is an Enterprise Cloud feature. On its own this publishes roadmap progress and delivery readiness, nothing else |
@@ -118,7 +122,8 @@ Providers**. Azure uses `atlasmind.provider.azure.apiKey`; Bedrock uses
 
 | Setting | Default | What it does |
 |---------|---------|-------------|
-| `atlasmind.toolApprovalMode` | `ask-on-write` | When approval is required |
+| `atlasmind.toolApprovalMode` | `ask-on-write` | When approval is required at the Ask level |
+| `atlasmind.approvals.startupMode` | `ask` | The approval level each session starts at: `ask`, `accept-edits`, `auto` or `bypass`. A workspace value is ignored, and an untrusted workspace starts at Ask whatever this says |
 | `atlasmind.allowTerminalWrite` | `false` | Whether approved terminal commands may change things (installs, commits) |
 | `atlasmind.security.untrustedEscalationScope` | `third-party` | Once a task has read untrusted content, writes, commands and network calls need a fresh approval that Autopilot can't answer. Reads stay free. `workspace-and-third-party` also counts repository files and attachments. There is no off — the approval offers *Allow for this task, I've seen the source* |
 | `atlasmind.dryRun.enabled` | `false` | Dry run: see what a turn would do with nothing done. Tool calls that would write, run a command (even `npm test`), change git or reach the network are described instead of run; only AtlasMind's built-in local reads run. MCP tools and custom skills are always described. Nothing described asks for approval or fires a webhook. AtlasMind's own actions outside a turn — routines and `/ship`, promotions, dashboard git and GitHub changes, messages, terminal sends, installers, automatic writes — are recorded instead of done, and a button you press says dry run stopped it. Model calls still run and cost money. On applies straight away, off from the next turn. User settings only — a repository can't change it. Toggle with **AtlasMind: Toggle Dry Run** |
@@ -243,7 +248,11 @@ starts anything.
 | `atlasmind.ci.localRunner.workflowFile` | `trusted-local-ci.yml` | Selects the one committed workflow AtlasMind may serve; the filename itself grants no authority |
 | `atlasmind.ci.localRunner.trustedBranch` | `develop` | Requires this exact branch in the workflow, queue and current checkout |
 | `atlasmind.ci.localRunner.runnerLabel` | `atlasmind-trusted-linux-{arch}` | Uses one dedicated label, expanded from Docker's real x64/arm64 architecture |
-| `atlasmind.ci.localRunner.image` | pinned official digest | Auto-pulls only immutable digests and runs a resolved image id |
+| `atlasmind.ci.localRunner.image` | runner 2.338.2 by digest | Auto-pulls only immutable digests and runs a resolved image id; the runner never updates itself, and inspecting warns when the pin is behind GitHub's latest |
+| `atlasmind.ci.localRunner.additionalCaFile` | empty | Public root certificate of a TLS-inspection proxy, verified and added to the runner container's trust store |
+| `atlasmind.ci.localRunner.additionalCaSha256` | empty | The SHA-256 fingerprint that root must match |
+| `atlasmind.ci.gateQueue.lockPath` | empty | Machine-wide CI gate queue lock: the local runner waits its turn and holds it while running |
+| `atlasmind.ci.gateQueue.staleHours` | `3` | When a queue lock counts as abandoned (age only) |
 | `atlasmind.ci.localRunner.maxCpus` | `8` | Caps CPU after the host reserve (25%, ≥2 CPUs, measured on the real machine, not the Docker/WSL VM) and the testing resource share |
 | `atlasmind.ci.localRunner.maxMemoryGb` | `16` | Caps memory after the host reserve (25%, ≥8 GB, measured on the real machine, not the Docker/WSL VM) and the testing resource share; disables container swap |
 
@@ -292,6 +301,7 @@ values. Your own terminals, routines and the Delivery and promotion buttons are 
 
 | Setting | Default | What it does |
 |---------|---------|-------------|
+| `atlasmind.toolGrants.suggestInChat` | `true` | Show chips under a chat reply offering to enable a connected MCP server, custom skill or switched-off skill for this chat, this project or all projects. Off hides the chips; grants already made keep working. Grants are kept in VS Code workspace or global state, never in settings, so a repository cannot grant itself a tool |
 | `atlasmind.terminal.passEnvironment` | `[]` | Exact names to pass to agent commands anyway, e.g. `["NPM_TOKEN"]`. A name that is not a plain variable name is reported and ignored. Machine-scoped: only your user value counts, so a repository cannot add a name. The `atlasmind` CLI reads the same list from `ATLASMIND_PASS_ENVIRONMENT` |
 
 ---

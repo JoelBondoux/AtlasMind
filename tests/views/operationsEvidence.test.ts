@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { collectOutcomeCompleteness, isInsideNestedGitCheckout } from '../../src/views/projectDashboardPanel.js';
+import { collectOutcomeCompleteness, isInsideNestedGitCheckout, readWorkspaceCodeowners } from '../../src/views/projectDashboardPanel.js';
 import { discoverTestFiles } from '../../src/views/settingsPanel.js';
 
 const roots: string[] = [];
@@ -11,6 +11,28 @@ function put(dir: string, name: string, content = 'it("works", () => {});') {
   const file = path.join(dir, name); mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, content);
 }
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+describe('repository ownership evidence', () => {
+  it.each(['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS'])('reads GitHub ownership from %s', async name => {
+    const dir = root();
+    put(dir, name, '* @maintainer');
+    expect(await readWorkspaceCodeowners(dir)).toBe('* @maintainer');
+  });
+
+  it('uses the first readable file in GitHub precedence order, including empty files', async () => {
+    const dir = root();
+    put(dir, 'docs/CODEOWNERS', '* @docs');
+    put(dir, 'CODEOWNERS', '* @root');
+    expect(await readWorkspaceCodeowners(dir)).toBe('* @root');
+    put(dir, '.github/CODEOWNERS', '');
+    expect(await readWorkspaceCodeowners(dir)).toBe('');
+  });
+
+  it('leaves absent ownership unclaimed', async () => {
+    expect(await readWorkspaceCodeowners(root())).toBeUndefined();
+    expect(await readWorkspaceCodeowners(undefined)).toBeUndefined();
+  });
+});
 
 describe('outcome evidence', () => {
   it.each(['\n', '\r\n'])('reads full Vision and References sections with %j line endings', async newline => {

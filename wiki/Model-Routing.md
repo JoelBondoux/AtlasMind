@@ -201,6 +201,21 @@ answering or an agent that isn't signed in, not a model that's unsuitable. If th
 gives you the list and stops there, because guessing at a single cause when there were several sends you
 to the wrong fix.
 
+**When there is nothing to pick from, it says what is switched off.** If every model you have is switched
+off in the Models view (or nothing has been set up yet), AtlasMind sends nothing and tells you why: which
+providers are switched off, which are on but have every chat model switched off, which list no chat models,
+and how many aren't set up or aren't responding. For example: *"No model is available to route this turn
+to, so nothing was sent. 7 of 24 providers are switched off (ACP Agents (subscription), Anthropic, …);
+Google, DeepSeek, Local Model are on but have every chat model switched off."* Before 0.509.2 such a turn
+was answered by the built-in `local/echo-1` placeholder, which repeats the last message it was given, so
+you saw AtlasMind's own instructions presented as a reply. If models *are* available and this particular
+request ruled them all out, you're told that instead, since the fix is different: a budget or speed
+setting, a capability the task needs, or the models an agent is pinned to.
+
+Having a local runtime running is not the same as having its models switched on. A provider summary in the
+Models view that reads **Not routable** means all its models are switched off in AtlasMind, however many
+LM Studio, Ollama or Unsloth Studio is serving.
+
 ---
 
 ## Models that can't hold a conversation

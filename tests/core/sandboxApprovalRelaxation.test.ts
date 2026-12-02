@@ -138,8 +138,8 @@ describe('the precedence table', () => {
 
   it('only terminal-run is relaxable, and test-run is not a terminal write here', () => {
     expect(SANDBOX_RELAXABLE_TOOLS).toEqual(['terminal-run']);
-    // test-run is graded by the unknown-tool fallback (its name says "run"), so it is
-    // on the never-bypassable list and well out of reach of this opt-in.
+    // test-run is a terminal read (it runs the test suite, as `npm test` does), so
+    // this opt-in — which relaxes terminal writes only — never reaches it.
     expect(classifyToolInvocation('test-run', {}).category).not.toBe('terminal-write');
   });
 
@@ -632,7 +632,7 @@ describe('the extension gate applies the table where the table says', () => {
       "meta?.escalation?.decision === 'fresh-approval'",
       'evaluateSandboxApprovalRelaxation(',
       'startupModules.requiresToolApproval(mode, policy)',
-      'toolApprovalManager.shouldBypass(taskId, policy)',
+      'toolApprovalManager.shouldBypass(taskId, policy',
     ].map(marker => gate.indexOf(marker));
     expect(order.every(index => index > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);

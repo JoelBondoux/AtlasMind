@@ -1591,7 +1591,7 @@ type ProjectDashboardMessage =
   | { type: 'markDeltaSeen' }
   | { type: 'setWorkflowGate'; payload: { key: string; enabled: boolean } }
   | { type: 'setAutomationCeiling'; payload: { level: string } }
-  | { type: 'setSessionApprovalMode'; payload: { mode: 'ask' | 'auto' | 'bypass' } }
+  | { type: 'setSessionApprovalMode'; payload: { mode: 'ask' | 'accept-edits' | 'auto' | 'bypass' } }
   | { type: 'createWorkflowConfig'; payload: { profile: string } }
   | { type: 'editWorkflowConfig'; payload: unknown }
   | { type: 'applyTeamRole'; payload: { roleId: string } }
@@ -2426,6 +2426,10 @@ function readLocalCiRunnerConfiguration(): LocalCiRunnerConfiguration {
     // Clamped inside the planner, so a hand-edited settings file cannot state
     // a share the policy would refuse.
     resourceSharePercent: configuration.get<number>('testing.resourceShare', 50),
+    gateQueueLockPath: configuration.get<string>('ci.gateQueue.lockPath', ''),
+    gateQueueStaleHours: configuration.get<number>('ci.gateQueue.staleHours', 3),
+    additionalCaFile: configuration.get<string>('ci.localRunner.additionalCaFile', ''),
+    additionalCaSha256: configuration.get<string>('ci.localRunner.additionalCaSha256', ''),
   };
 }
 
@@ -2946,7 +2950,7 @@ interface DashboardGithubLinksSnapshot {
 }
 
 interface DashboardGuidedWorkflowSnapshot {
-  approvalMode?: 'ask' | 'auto' | 'bypass';
+  approvalMode?: 'ask' | 'accept-edits' | 'auto' | 'bypass';
   stages: WorkflowStageDefinition[];
   progress: WorkflowProgress;
   /**
@@ -8974,6 +8978,14 @@ export class ProjectDashboardPanel {
               `Host reserve: ${plan.resources.reserveCpus} CPUs and ${plan.resources.reserveMemoryGb} GB RAM`,
               ...(plan.engineWillStart ? ['Docker Desktop is stopped and will be started.'] : []),
               ...(plan.imageMayBePulled ? ['The digest-pinned image is absent and will be downloaded.'] : []),
+              ...(plan.gateQueue
+                ? [plan.gateQueue.heldBy
+                  ? `CI gate queue: held by ${plan.gateQueue.heldBy}. The runner waits its turn, then holds ${plan.gateQueue.lockPath} until it exits.`
+                  : `CI gate queue: the runner holds ${plan.gateQueue.lockPath} until it exits, so no other gate on this computer runs beside it.`]
+                : []),
+              ...(plan.trustAnchor
+                ? [`Trusted root: ${plan.trustAnchor.subject} (SHA-256 ${plan.trustAnchor.fingerprintSha256.slice(0, 16)}…), verified and added to the container's own trust store. The container starts as root for that one step, then runs as the runner user.`]
+                : []),
               shutdown,
               '',
               // Narrowed in v0.375.0, when the Pipeline page gained a button
@@ -19167,7 +19179,7 @@ export function isProjectDashboardMessage(message: unknown): message is ProjectD
     const payload = candidate['payload'] as Record<string, unknown> | undefined;
     return typeof payload === 'object' && payload !== null
       && typeof payload['mode'] === 'string'
-      && ['ask', 'auto', 'bypass'].includes(payload['mode']);
+      && ['ask', 'accept-edits', 'auto', 'bypass'].includes(payload['mode']);
   }
 
   // Both workflow writes touch a file that gets committed, so the shape is
@@ -19678,7 +19690,7 @@ export function normalizeDashboardPromptRequest(payload: unknown): { prompt: str
  * zero, and a repository with no CI reports "no checks" rather than "0% passing".
  */
 function buildGuidedWorkflowSnapshot(input: {
-  sessionApprovalMode?: 'ask' | 'auto' | 'bypass';
+  sessionApprovalMode?: 'ask' | 'accept-edits' | 'auto' | 'bypass';
   configuration: vscode.WorkspaceConfiguration;
   gitSnapshot: GitSnapshot;
   packageVersion: string;
@@ -21186,7 +21198,7 @@ async function collectDashboardSnapshot(
         : ci.runs[0]!.conclusion === 'failure'
           ? 'failure' as const
           : 'pending' as const;
-  const codeownersPresent = await fileExists(workspaceRoot ? path.join(workspaceRoot, '.github', 'CODEOWNERS') : undefined);
+  const codeownersPresent = await readWorkspaceCodeowners(workspaceRoot) !== undefined;
   const prTemplatePresent = await fileExists(workspaceRoot ? path.join(workspaceRoot, '.github', 'pull_request_template.md') : undefined);
   const issueTemplateCount = await countIssueTemplates(workspaceRoot);
   const autopilot = atlas.toolApprovalManager.isAutopilot();
@@ -23007,10 +23019,8 @@ function countBranchImpactCategories(paths: readonly string[]): Array<{ name: st
     .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name));
 }
 
-async function collectBranchOwnership(
-  workspaceRoot: string,
-  changedPaths: readonly string[],
-): Promise<BranchOwnershipMatch> {
+export async function readWorkspaceCodeowners(workspaceRoot: string | undefined): Promise<string | undefined> {
+  if (!workspaceRoot) return undefined;
   const candidates = [
     path.join(workspaceRoot, '.github', 'CODEOWNERS'),
     path.join(workspaceRoot, 'CODEOWNERS'),
@@ -23018,11 +23028,21 @@ async function collectBranchOwnership(
   ];
   for (const candidate of candidates) {
     try {
-      const content = await fs.readFile(candidate, 'utf8');
-      return matchBranchCodeowners(parseBranchCodeowners(content), changedPaths);
+      return await fs.readFile(candidate, 'utf8');
     } catch {
       // GitHub uses the first CODEOWNERS file in this same search order.
     }
+  }
+  return undefined;
+}
+
+async function collectBranchOwnership(
+  workspaceRoot: string,
+  changedPaths: readonly string[],
+): Promise<BranchOwnershipMatch> {
+  const content = await readWorkspaceCodeowners(workspaceRoot);
+  if (content !== undefined) {
+    return matchBranchCodeowners(parseBranchCodeowners(content), changedPaths);
   }
   return {
     owners: [],
@@ -25095,7 +25115,7 @@ async function detectDirectorSignals(workspaceRoot: string): Promise<ProjectDire
 
   // CODEOWNERS owner handles.
   try {
-    const raw = await fs.readFile(path.join(workspaceRoot, '.github', 'CODEOWNERS'), 'utf-8');
+    const raw = await readWorkspaceCodeowners(workspaceRoot) ?? '';
     const handles = new Set<string>();
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim();

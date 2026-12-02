@@ -84,6 +84,22 @@ export interface SessionDiscoveredResource {
   score?: number;
 }
 
+/**
+ * An installed tool this reply could have used but the agent may not, offered
+ * as chips that grant it for this chat, this project or all projects. The chip
+ * posts the key back; the host applies only a key it finds on this message,
+ * and re-checks that the subject still exists before granting anything.
+ */
+export interface SessionToolGrantSuggestion {
+  key: string;
+  kind: 'mcp-server' | 'skill';
+  label: string;
+  reason: 'named' | 'matched';
+  toolCount: number;
+  matchedTools: string[];
+  switchedOff?: boolean;
+}
+
 export interface SessionTimelineNote {
   label: string;
   summary: string;
@@ -128,6 +144,8 @@ export interface SessionTranscriptMetadata {
   timelineNotes?: SessionTimelineNote[];
   /** Third-party tools found when nothing installed could do part of the task. */
   discoveredResources?: SessionDiscoveredResource[];
+  /** Installed tools this reply could have used, offered as grant chips. */
+  toolGrantSuggestions?: SessionToolGrantSuggestion[];
   promptAttachments?: SessionPromptAttachment[];
   policies?: SessionPolicySnapshot[];
   iterationLimitHit?: boolean;
@@ -1099,6 +1117,9 @@ function cloneMetadata(metadata: SessionTranscriptMetadata): SessionTranscriptMe
     ...(metadata.discoveredResources
       ? { discoveredResources: metadata.discoveredResources.map(item => ({ ...item })) }
       : {}),
+    ...(metadata.toolGrantSuggestions
+      ? { toolGrantSuggestions: metadata.toolGrantSuggestions.map(item => ({ ...item, matchedTools: [...item.matchedTools] })) }
+      : {}),
     ...(metadata.promptAttachments
       ? { promptAttachments: metadata.promptAttachments.map(item => ({ ...item })) }
       : {}),
@@ -1188,7 +1209,23 @@ function isSessionTranscriptMetadata(value: unknown): value is SessionTranscript
     && (candidate['timelineNotes'] === undefined || (Array.isArray(candidate['timelineNotes']) && candidate['timelineNotes'].every(isSessionTimelineNote)))
     && (candidate['promptAttachments'] === undefined || (Array.isArray(candidate['promptAttachments']) && candidate['promptAttachments'].every(isSessionPromptAttachment)))
     && (candidate['policies'] === undefined || (Array.isArray(candidate['policies']) && candidate['policies'].every(isSessionPolicySnapshot)))
-    && (candidate['discoveredResources'] === undefined || (Array.isArray(candidate['discoveredResources']) && candidate['discoveredResources'].every(isSessionDiscoveredResource)));
+    && (candidate['discoveredResources'] === undefined || (Array.isArray(candidate['discoveredResources']) && candidate['discoveredResources'].every(isSessionDiscoveredResource)))
+    && (candidate['toolGrantSuggestions'] === undefined || (Array.isArray(candidate['toolGrantSuggestions']) && candidate['toolGrantSuggestions'].every(isSessionToolGrantSuggestion)));
+}
+
+export function isSessionToolGrantSuggestion(value: unknown): value is SessionToolGrantSuggestion {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return typeof candidate['key'] === 'string'
+    && (candidate['kind'] === 'mcp-server' || candidate['kind'] === 'skill')
+    && typeof candidate['label'] === 'string'
+    && (candidate['reason'] === 'named' || candidate['reason'] === 'matched')
+    && typeof candidate['toolCount'] === 'number'
+    && Array.isArray(candidate['matchedTools'])
+    && candidate['matchedTools'].every(item => typeof item === 'string')
+    && (candidate['switchedOff'] === undefined || typeof candidate['switchedOff'] === 'boolean');
 }
 
 function isSessionDiscoveredResource(value: unknown): value is SessionDiscoveredResource {

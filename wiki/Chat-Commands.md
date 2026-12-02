@@ -217,6 +217,7 @@ The session drawer above the transcript starts closed and remembers your choice 
 | `AtlasMind: Manage Model Providers` | Add credentials, configure providers, refresh models, run health checks |
 | `AtlasMind: Specialist Integrations` | Credentials for search, voice, image and video services |
 | `AtlasMind: Manage MCP Servers` | Connect external tool servers |
+| `AtlasMind: Manage Chat Tool Access` | Choose which connected MCP servers and skills chat may use — this chat, this project or all projects — or turn one off. Also the inline action on a server in the MCP Servers tree |
 | `AtlasMind: Resource Discovery` | Find, add and export agentic resources |
 | `AtlasMind: Manage Agents` | Create and configure agents |
 | `AtlasMind: Compare Models on a Prompt` | Run one prompt across your models and compare, with an optional scoring judge |
@@ -291,7 +292,7 @@ reports evidence it didn't inspect as *unassessed* rather than as absent.
 | Command | What it does |
 |---------|-------------|
 | `AtlasMind: Toggle Autopilot` | Turn the session-wide approval bypass on or off, no reload needed |
-| `AtlasMind: Set Approval Mode` | Choose Ask, Auto (model-reviewed), or Bypass for this extension session; also in Workflow, chat and the status bar |
+| `AtlasMind: Set Approval Mode` | Choose an approval level for this extension session — Ask, Accept edits, Auto (model-reviewed) or Bypass; each lets through everything the one before it does. Also in Workflow, chat and the status bar. A session starts at `atlasmind.approvals.startupMode` |
 | `AtlasMind: Toggle Dry Run` | Turn dry run on or off (`atlasmind.dryRun.enabled`, a user setting). While it is on, every tool call that would write, run a command, change git or reach the network is answered with a description instead of running; only AtlasMind's built-in local reads run, and the reply ends with a summary of what would have happened. It covers AtlasMind's own actions outside a turn as well — routines and `/ship`, promotions, dashboard git and GitHub writes, Director and Buzz sends, webhooks, terminal sends, installers and automatic memory writes are recorded instead of done, and a button you press tells you dry run stopped it. On applies to the next tool call; off waits for the next turn. Also reachable from the *Dry run* status bar item, shown only while it is on |
 | `AtlasMind: Prepare Sandbox Dependencies` | Install this folder's lockfile into a dependency volume, so commands that load installed packages can run in the execution sandbox under `require` — your own `node_modules` is never used there. The sandbox's one network-on step: it shows every engine command and what network access means first, mounts only `package.json` and the lockfile read-only, writes only into the volume, and skips install scripts unless you confirm a second warning. npm, pnpm and Yarn 1; a changed lockfile needs preparing again. Only on request, only in a trusted workspace, never in a dry run or for a scheduled routine |
 | `AtlasMind: Remove Sandbox Dependency Volumes` | List the dependency volumes AtlasMind prepared (they accumulate as lockfiles change) beside what this machine recorded, and remove the ones you pick after a confirmation — never one a running command still uses |

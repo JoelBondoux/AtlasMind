@@ -1,4 +1,4 @@
-import type { AgentDefinition, ArdDiscoveredResource, DelegatedExecutionRecord, PersonaScope, ProvenanceSource, TurnProvenance, UntrustedEscalationScope, BudgetMode, ProjectTestingConfig, DataPrivacyMatch, MemoryEntry, ModelCapability, ModelStruggleKind, OrchestratorConfig, OrchestratorHooks, PricingModel, ProjectPlan, ProjectProgressUpdate, ProjectResult, ProviderId, ReasoningDirective, ReasoningLevel, RoutingConstraints, SkillDefinition, SkillExecutionContext, SubTask, SubTaskExecutionArtifacts, SubTaskResult, SubTaskStatus, TaskModelAttempt, TaskProfile, TaskRequest, TaskResult, TestingMethodologyId, ToolApprovalAudit, ToolExecutionArtifact } from '../types.js';
+import type { AgentDefinition, ArdDiscoveredResource, DelegatedExecutionRecord, PersonaScope, ProvenanceSource, TurnProvenance, UntrustedEscalationScope, BudgetMode, ProjectTestingConfig, DataPrivacyMatch, MemoryEntry, ModelCapability, ModelStruggleKind, OrchestratorConfig, OrchestratorHooks, PricingModel, ProjectPlan, ProjectProgressUpdate, ProjectResult, ProviderId, ReasoningDirective, ReasoningLevel, RoutingConstraints, SkillDefinition, SkillExecutionContext, SubTask, SubTaskExecutionArtifacts, SubTaskResult, SubTaskStatus, TaskModelAttempt, TaskProfile, TaskRequest, TaskResult, TestingMethodologyId, ToolApprovalAudit, ToolExecutionArtifact, ToolGrantSuggestion } from '../types.js';
 import type { AgentAutoUpdater } from './agentAutoUpdater.js';
 import { describeCapabilityOutcome, prepareCapabilityQuery, type ExternalCapabilitySearch } from './capabilitySearch.js';
 import { buildDebtMarkerGuidance, parseCustomDebtMarkers } from './debtRegister.js';
@@ -24,7 +24,7 @@ import { formatCost } from './currencyFormatter.js';
 import type { AgentRegistry } from './agentRegistry.js';
 import { resolveAgentSkillPolicy, type SkillsRegistry } from './skillsRegistry.js';
 import type { ModelRouter } from './modelRouter.js';
-import { estimateCacheablePrefixRatio } from './modelRouter.js';
+import { describeNoRoutableModel, estimateCacheablePrefixRatio } from './modelRouter.js';
 import type { EgressSecretConfirmer, ModelContextOrigin } from './modelEgress.js';
 import { dispatchGuardedCompletion, ModelEgressRefused, originsFromMessages } from './modelEgress.js';
 import { isLocalProviderId } from './backgroundMemoryPolicy.js';
@@ -32,7 +32,7 @@ import { gradeExecutionQuality } from './executionQuality.js';
 import type { MemoryManager } from '../memory/memoryManager.js';
 import type { CostTracker } from './costTracker.js';
 import type { ProviderRegistry } from '../providers/index.js';
-import { LOCAL_ECHO_RESPONSE_PREFIX } from '../providers/registry.js';
+import { LOCAL_ECHO_RESPONSE_PREFIX, type LocalEchoAdapter } from '../providers/registry.js';
 import { inferParametersBillions } from '../providers/modelMetadataInference.js';
 import { isCapacityDeferral } from './localModelArbiter.js';
 import type { ChatMessage, CompletionRequest, CompletionResponse, DelegatedToolCall, DelegatedTurnObserver, ProviderAdapter, ToolCall, ToolDefinition } from '../providers/adapter.js';
@@ -56,6 +56,15 @@ import { commandSignal } from './capabilityOffer.js';
 import type { TaskProfiler } from './taskProfiler.js';
 import { scanMemoryEntry, scanTransientContext } from '../memory/memoryScanner.js';
 import { discoverTools, shouldOfferToolDiscovery, TOOL_DISCOVERY_SKILL_ID } from './toolDiscovery.js';
+import {
+  collectInactiveTools,
+  describeInactiveToolMatches,
+  mergeToolGrantSuggestions,
+  suggestToolGrants,
+  type InactiveToolCandidate,
+  type ToolGrantProvider,
+  type ToolGrantSnapshot,
+} from './toolGrants.js';
 import { classifyToolInvocation, getToolApprovalMode } from './toolPolicy.js';
 import {
   buildDryRunRecord,
@@ -579,6 +588,15 @@ interface TaskAttemptContext {
   sideEffectsStarted?: string[];
   /** Third-party candidates Resource Discovery found this turn, for the reply to offer. */
   discoveredResources?: ArdDiscoveredResource[];
+  /**
+   * Installed tools this agent may not use on this turn. `find-tool` names a
+   * match from here instead of reporting the capability missing or searching
+   * the internet for something already installed. Never callable from here.
+   */
+  inactiveTools?: InactiveToolCandidate[];
+  /** The turn's chips; `find-tool` adds to it. Shared across attempts. */
+  toolGrantSuggestions?: ToolGrantSuggestion[];
+  toolGrantServerName?: (serverId: string) => string | undefined;
   budgetCapUsd?: number;
   taskProfile: TaskProfile;
   allowEscalation: boolean;
@@ -782,6 +800,7 @@ export class Orchestrator {
   private localAdmissionBudgetMs: number | undefined;
   private egressSecretConfirmer: EgressSecretConfirmer | undefined;
   private externalCapabilitySearch: ExternalCapabilitySearch | undefined;
+  private toolGrantProvider: ToolGrantProvider | undefined;
   private readonly classifier: ClassifierService;
   private agentAutoUpdater?: AgentAutoUpdater;
   private dataPrivacy?: DataPrivacyManager;
@@ -853,7 +872,14 @@ export class Orchestrator {
    * would refuse every handoff a subtask ever made, for a reason that looks
    * like policy and is actually a missing record.
    */
-  private currentExecution: { agentId: string; taskId: string; skillIds: string[]; personaScope?: PersonaScope } | undefined;
+  private currentExecution: {
+    agentId: string;
+    taskId: string;
+    skillIds: string[];
+    personaScope?: PersonaScope;
+    /** The grants this turn ran under, so a handoff's target is resolved against the same ones. */
+    toolGrants?: ToolGrantSnapshot;
+  } | undefined;
 
   /**
    * Diagnostics already shown, keyed by session.
@@ -918,8 +944,11 @@ export class Orchestrator {
       // definitions were built from, so the ceiling is the real one rather than
       // whatever its definition says.
       callerSkillIds: caller.skillIds,
+      // Resolved under the caller's grants: the intersection below is still the
+      // ceiling, so a grant cannot reach further through a handoff than the
+      // caller itself could, and a granted tool is not lost by delegating.
       targetSkillIds: targetAgent
-        ? this.skills.getSkillsForAgent(targetAgent).map(skill => skill.id)
+        ? this.skills.getSkillsForAgent(targetAgent, caller.toolGrants).map(skill => skill.id)
         : [],
     });
 
@@ -2091,13 +2120,18 @@ export class Orchestrator {
       personaScope ? personaCapabilityEnvelope(personaScope) : undefined,
     );
     request.context['__turnCapabilityEnvelope'] = turnCapabilities;
-    const eligibleAgentSkills = this.skills.getSkillsForAgent(agent).filter(skill =>
+    // One predicate for "may this turn call it", shared by the pool and by the
+    // chips, so a chip never offers a tool the turn would then refuse.
+    const isUsableThisTurn = (skill: Pick<SkillDefinition, 'id'>): boolean =>
       isToolAllowedByTurnEnvelope(skill.id, {}, turnCapabilities)
       && (!personaScope || (
         skillAllowedByPersonaCeiling(skill.id, personaScope.skillCeiling)
         && !isWithheldForHostDelivery(skill.id, personaScope)
-      )),
-    );
+      ));
+    // What somebody granted chat for this conversation, this project, or
+    // everywhere. Admission only: everything below still applies to it.
+    const toolGrants = this.toolGrantProvider?.snapshot(readTurnSessionId(request.context));
+    const eligibleAgentSkills = this.skills.getSkillsForAgent(agent, toolGrants).filter(isUsableThisTurn);
     const projectVocabulary = this.readProjectVocabulary();
     let activeAgentSkills = selectTaskScopedSkills(
       agent, eligibleAgentSkills, request.userMessage, request.context, { vocabulary: projectVocabulary },
@@ -2121,6 +2155,30 @@ export class Orchestrator {
       activeAgentSkills = [];
       onProgress?.('Using the selected committed Change Story evidence in completion-only mode; workspace and ACP-native tools are disabled for this turn.');
     }
+    // Installed tools this agent may not use, for the reply's chips and for
+    // `find-tool`'s answer. Not on a turn that withheld tools on purpose, and
+    // not on a subtask, whose reply nobody reads as a chat message.
+    const offerToolGrants = !isCommittedChangeStoryDiscussion
+      && request.context['__subTask'] !== true
+      && this.toolGrantProvider?.suggestionsEnabled() === true;
+    const inactiveTools: InactiveToolCandidate[] = offerToolGrants
+      ? collectInactiveTools(
+        this.skills.listSkills(),
+        new Set(eligibleAgentSkills.map(skill => skill.id)),
+        this.skills,
+        toolGrants,
+        new Set([TOOL_DISCOVERY_SKILL_ID]),
+      ).filter(candidate => isUsableThisTurn(candidate.skill))
+      : [];
+    const toolGrantServerName = (serverId: string): string | undefined => this.toolGrantProvider?.serverName(serverId);
+    const turnToolGrantSuggestions: ToolGrantSuggestion[] = inactiveTools.length > 0
+      ? suggestToolGrants({
+        query: request.userMessage,
+        candidates: inactiveTools,
+        eligible: eligibleAgentSkills,
+        serverName: toolGrantServerName,
+      })
+      : [];
     // Recorded here rather than taken from a tool argument, so a handoff is
     // attributed to what the orchestrator knows is running. A model able to
     // name its own caller could name a more privileged one.
@@ -2129,6 +2187,7 @@ export class Orchestrator {
       taskId: request.id,
       skillIds: activeAgentSkills.map(skill => skill.id),
       ...(personaScope ? { personaScope } : {}),
+      ...(toolGrants ? { toolGrants } : {}),
     };
     let baseTaskProfile = this.taskProfiler.profileTask({
       userMessage: request.userMessage,
@@ -2140,7 +2199,14 @@ export class Orchestrator {
       baseTaskProfile = { ...baseTaskProfile, modality: 'text' };
     }
     let tools: ToolDefinition[] = buildToolDefinitions(activeAgentSkills);
-    if (shouldOfferToolDiscovery(eligibleAgentSkills.length, activeAgentSkills.length, this.externalCapabilitySearch !== undefined)) {
+    // An installed-but-inactive tool is something a search can usefully find
+    // even when every eligible tool was already sent — so it can be named to
+    // the user rather than reported missing.
+    if (shouldOfferToolDiscovery(
+      eligibleAgentSkills.length,
+      activeAgentSkills.length,
+      this.externalCapabilitySearch !== undefined || inactiveTools.length > 0,
+    )) {
       tools.push(TOOL_DISCOVERY_DEFINITION);
     }
     // The setting authorizes a different execution shape, not a wider function
@@ -2418,7 +2484,11 @@ export class Orchestrator {
 
     // A pin narrows eligible candidates; it cannot resurrect a model the router
     // rejected (including stale transcription metadata that still claims chat).
-    const initialModel = selectedInitialModel;
+    // `selectModel` also falls back to `local/echo-1` when nothing is routable;
+    // a model that would only echo is no model, so the turn takes the refusal below.
+    const initialModel = selectedInitialModel && this.wouldEchoInsteadOfAnswering(selectedInitialModel)
+      ? undefined
+      : selectedInitialModel;
 
     // ── The project's declared testing policy, for any turn that could change
     // behaviour ─────────────────────────────────────────────────────────────
@@ -2542,7 +2612,7 @@ export class Orchestrator {
       finalAttempt = {
         model: previewModel,
         completion: {
-          content: 'No enabled healthy models currently satisfy the routing requirements for this task.',
+          content: describeNoRoutableModel(this.router.describeRoutingAvailability()),
           model: previewModel,
           inputTokens: estimatedPromptTokens,
           outputTokens: 0,
@@ -2687,6 +2757,9 @@ export class Orchestrator {
               agentId: agent.id,
               sideEffectsStarted: attemptSideEffects,
               discoveredResources: turnDiscoveredResources,
+              ...(inactiveTools.length > 0
+                ? { inactiveTools, toolGrantSuggestions: turnToolGrantSuggestions, toolGrantServerName }
+                : {}),
               budgetCapUsd,
               taskProfile,
               allowEscalation: !!escalatedModel,
@@ -3176,6 +3249,7 @@ export class Orchestrator {
         }
         : {}),
       ...(turnDiscoveredResources.length > 0 ? { discoveredResources: turnDiscoveredResources } : {}),
+      ...(turnToolGrantSuggestions.length > 0 ? { toolGrantSuggestions: [...turnToolGrantSuggestions] } : {}),
       ...(artifactsWithDelegated ? { artifacts: artifactsWithDelegated } : {}),
       ...(autoDisabledProvider ? { autoDisabledProvider } : {}),
       ...(finalAttempt.iterationLimitHit ? { iterationLimitHit: true } : {}),
@@ -4601,6 +4675,39 @@ export class Orchestrator {
               onProgress?.(`Added ${discovery.granted.length} tool(s) the model asked for: ${discovery.granted.map(entry => entry.id).join(', ')}.`);
             }
             let discoveryMessage = discovery.message;
+            // Installed beats the internet. A tool on this machine that this
+            // agent may not use is named and offered as a chip on every search,
+            // because a weak local match ("search" in some description) must
+            // not hide the tool built for the job; on a miss the registry
+            // search is skipped altogether. A turn once reported that no Git
+            // MCP server existed while one was connected, because it only
+            // looked outside.
+            const inactiveMatches = context.inactiveTools?.length
+              ? suggestToolGrants({
+                query,
+                candidates: context.inactiveTools,
+                eligible: context.discoverableSkills ?? [],
+                serverName: context.toolGrantServerName ?? (() => undefined),
+              })
+              : [];
+            if (inactiveMatches.length > 0) {
+              const sink = context.toolGrantSuggestions;
+              if (sink) {
+                sink.splice(0, sink.length, ...mergeToolGrantSuggestions(sink, inactiveMatches));
+              }
+              onProgress?.(`Installed but not enabled for chat: ${inactiveMatches.map(entry => entry.label).join(', ')}. Offering to enable it.`);
+              if (discovery.granted.length === 0) {
+                return {
+                  toolCall,
+                  result: describeInactiveToolMatches(query.trim(), inactiveMatches),
+                  durationMs: Date.now() - startedAt,
+                  checkpointed: false,
+                  shouldVerify: false,
+                  executed: true,
+                };
+              }
+              discoveryMessage = `${discovery.message}\n\n${describeInactiveToolMatches(query.trim(), inactiveMatches, { alongsideLocalMatches: true })}`;
+            }
             const externalQuery = discovery.granted.length === 0 ? prepareCapabilityQuery(query) : '';
             // The search query is model-composed text sent off the machine, so
             // once the turn is tainted it is the same exfiltration channel as a
@@ -5334,6 +5441,15 @@ export class Orchestrator {
   }
 
   /**
+   * What chat has been granted beyond each agent's own pool, and the switch for
+   * offering chips. Read-only by construction (`ToolGrantProvider`): a turn can
+   * describe a grant but never make one. Absent means no grants and no chips.
+   */
+  public setToolGrantProvider(provider: ToolGrantProvider | undefined): void {
+    this.toolGrantProvider = provider;
+  }
+
+  /**
    * Record that a model has answered, so the next attempt is not charged for a
    * model load that has already happened.
    *
@@ -5705,6 +5821,17 @@ export class Orchestrator {
       ...(stages === undefined ? {} : { stages }),
       ...(branches === undefined ? {} : { branches }),
     };
+  }
+
+  /**
+   * Whether the adapter serving this model would repeat the prompt back rather
+   * than ask a model. Only the real local adapter can say yes; any other adapter,
+   * including a test double registered under `local`, is taken at its word.
+   */
+  private wouldEchoInsteadOfAnswering(modelId: string): boolean {
+    const providerId = resolveProviderIdForModel(modelId, this.router, 'local');
+    const adapter = this.providers.get(providerId) as Partial<Pick<LocalEchoAdapter, 'echoesInsteadOfAnswering'>> | undefined;
+    return adapter?.echoesInsteadOfAnswering?.(modelId) === true;
   }
 
   /**
@@ -8160,6 +8287,22 @@ export interface TaskScopedSkillOptions {
   vocabulary?: ProjectVocabularySource;
   /** Second pass after an unsatisfactory answer — allow a wider set. */
   widened?: boolean;
+}
+
+/**
+ * The conversation a turn belongs to, for "this chat" grants. Native `@atlas`
+ * chat stamps `__toolGrantSessionId`, the panel `chatSessionId`, other callers
+ * `sessionId`. Absent means no conversation-scoped grant applies — never
+ * somebody else's conversation.
+ */
+function readTurnSessionId(context: Record<string, unknown>): string | undefined {
+  for (const key of ['__toolGrantSessionId', 'chatSessionId', 'sessionId']) {
+    const value = context[key];
+    if (typeof value === 'string' && value.length > 0) {
+      return value;
+    }
+  }
+  return undefined;
 }
 
 /**
