@@ -19,6 +19,10 @@ Older entries below describe the software as it was at the time and are delibera
 
 ---
 
+## v0.528.3 -- Align pinned-transcription refusal test
+
+Aligned `tests/core/orchestrator.tools.test.ts`'s pinned-transcription refusal assertion with the `0.527.1` no-routable-model diagnostic message.
+
 ## v0.528.2 -- Reviewed dependency updates
 
 Consolidated Dependabot updates for `@agentclientprotocol/sdk` (2.12.0), `ws` (8.23.1), and developer tooling (Node types, typescript-eslint, ESLint 10.16.0, Vitest 5.1.2, vsce 4.1.1, fast-check 4.11.0, jsdom 31.0.1).

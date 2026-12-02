@@ -4,7 +4,7 @@
 
 <h1 align="center">AtlasMind</h1>
 
-<p align="center"><sub> · <strong>Current source version: 0.528.2</strong> · </sub></p>
+<p align="center"><sub> · <strong>Current source version: 0.528.3</strong> · </sub></p>
 
 
 <p align="center">
@@ -178,6 +178,10 @@ important limits on overrides and compliance claims.
 
 ---
 
+## What's new in 0.528.3
+
+Aligned the pinned-transcription refusal test assertion with the `0.527.1` no-routable-model diagnostic message.
+
 ## What's new in 0.528.2
 
 Consolidated reviewed dependency updates from Dependabot: `@agentclientprotocol/sdk` 2.12.0, `ws` 8.23.1, and updated ESLint, Vitest 5.1.2, vsce, fast-check, jsdom, and Node types.
@@ -185,14 +189,6 @@ Consolidated reviewed dependency updates from Dependabot: `@agentclientprotocol/
 ## What's new in 0.528.1
 
 Ownership evidence for the Project Score and Director seeding now recognizes `CODEOWNERS` in the repository root and `docs/` folder as well as `.github/`, following GitHub's precedence order.
-
-## What's new in 0.528.0
-
-Heavy CI work on a shared computer can take turns: set `atlasmind.ci.gateQueue.lockPath` and the local
-runner waits for, and holds, a machine-wide lock other projects' gates and self-hosted jobs share
-(`media/bin/atlasmind-ci-gate.mjs`). The runner never updates itself, now pins runner 2.338.2
-(covering both x64 and arm64 engines) and warns when the pin falls behind, and a TLS-inspection root
-can be trusted with two settings instead of a hand-built image.
 
 Only the three newest releases are summarised here. The last Marketplace publication, **v0.516.7**, is
 the build the Marketplace serves; every release, older ones included, is written up in full in

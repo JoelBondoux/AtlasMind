@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.528.3] - 2026-12-02
+
+### Fixed
+
+- Aligned `tests/core/orchestrator.tools.test.ts`'s pinned-transcription refusal assertion with the `0.527.1` no-routable-model diagnostic message.
+
 ## [0.528.2] - 2026-12-01
 
 ### Fixed

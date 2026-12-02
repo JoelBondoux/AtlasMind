@@ -6779,7 +6779,7 @@ describe('roadmap reconciliation follows through on the requested edits', () => 
       allowedModels: ['mistral/voxtral-mini-transcribe-3'], builtIn: false,
     });
     expect(transcriber.complete).not.toHaveBeenCalled();
-    expect(result.response).toContain('No enabled healthy models');
+    expect(result.response).toContain('No model is available to route this turn to');
   });
 
   it('reports invalid model errors as model rejection, rather than an endpoint outage', () => {
