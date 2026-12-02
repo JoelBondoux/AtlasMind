@@ -4,7 +4,7 @@
 
 <h1 align="center">AtlasMind</h1>
 
-<p align="center"><sub> · <strong>Current source version: 0.528.0</strong> · </sub></p>
+<p align="center"><sub> · <strong>Current source version: 0.528.1</strong> · </sub></p>
 
 
 <p align="center">
@@ -178,6 +178,10 @@ important limits on overrides and compliance claims.
 
 ---
 
+## What's new in 0.528.1
+
+Ownership evidence for the Project Score and Director seeding now recognizes `CODEOWNERS` in the repository root and `docs/` folder as well as `.github/`, following GitHub's precedence order.
+
 ## What's new in 0.528.0
 
 Heavy CI work on a shared computer can take turns: set `atlasmind.ci.gateQueue.lockPath` and the local
@@ -193,15 +197,6 @@ built-in echo placeholder, which repeated AtlasMind's own instructions back as i
 It now sends nothing and tells you which providers are switched off, which have every model switched off,
 and which aren't set up, so the fix is one click away in the Models view. The provider summary also says
 **Not routable** for a provider whose models are all off, instead of "some child models are disabled".
-
-## What's new in 0.527.0
-
-**Far fewer approval prompts.** Twenty-two of AtlasMind's own tools, including diagnostics and package
-scripts, asked as if they were unknown external services, and Bypass couldn't silence them. They're
-classified properly now. Choose how much AtlasMind asks with four levels: **Ask**, **Accept edits**,
-**Auto** and **Bypass**. Bypass still stops for a change on another machine that can't be undone, and
-for anything after the agent read untrusted content. Every card also offers **Allow all … for this
-task**, and `atlasmind.approvals.startupMode` sets the level each session starts at.
 
 Only the three newest releases are summarised here. The last Marketplace publication, **v0.516.7**, is
 the build the Marketplace serves; every release, older ones included, is written up in full in

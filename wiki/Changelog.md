@@ -19,6 +19,10 @@ Older entries below describe the software as it was at the time and are delibera
 
 ---
 
+## v0.528.1 -- CODEOWNERS recognized in all supported locations
+
+Ownership evidence for the Project Score, branch review routing, and Director seeding now checks `.github/CODEOWNERS`, `CODEOWNERS`, and `docs/CODEOWNERS` in GitHub precedence order.
+
 ## v0.528.0 -- A CI gate queue, a runner that never updates itself, a trusted proxy root (with arm64 support)
 
 Set `atlasmind.ci.gateQueue.lockPath` and the local runner waits for a machine-wide lock before it starts,

@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.528.1] - 2026-12-01
+
+### Fixed
+
+- Ownership evidence for the Project Score, branch review routing, and Director seeding now checks `.github/CODEOWNERS`, `CODEOWNERS`, and `docs/CODEOWNERS` in GitHub precedence order via `readWorkspaceCodeowners`.
+
 ## [0.528.0] - 2026-12-01
 
 ### Added

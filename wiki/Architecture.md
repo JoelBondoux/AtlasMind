@@ -1882,6 +1882,8 @@ remains broad because selecting its source supplies the intent automatic discove
 
 Project Dashboard outcome evidence reads the complete level-two Vision and References sections of Project Soul, retaining nested subheadings and handling LF/CRLF. Testing discovery scans across workspaces up to a 10,000-file safety bound, excludes nested repositories and agent worktrees, and states when results are partial. The 600-case display limit does not cap the policy-evidence scan. Regression coverage is in `tests/views/operationsEvidence.test.ts`; score weights remain unchanged.
 
+Ownership evidence uses one CODEOWNERS reader for the score, branch review routing, and Director seeding, checking .github, root, then docs in [GitHub precedence order](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners#codeowners-file-location). Regression checks cover all locations, precedence, empty files, and absent workspaces.
+
 ### Delivered roadmap layout and saved baseline endpoints (0.506.0)
 
 Delivered-node management uses independent `completionPosition` pins and an optional

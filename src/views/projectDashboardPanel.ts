@@ -21198,7 +21198,7 @@ async function collectDashboardSnapshot(
         : ci.runs[0]!.conclusion === 'failure'
           ? 'failure' as const
           : 'pending' as const;
-  const codeownersPresent = await fileExists(workspaceRoot ? path.join(workspaceRoot, '.github', 'CODEOWNERS') : undefined);
+  const codeownersPresent = await readWorkspaceCodeowners(workspaceRoot) !== undefined;
   const prTemplatePresent = await fileExists(workspaceRoot ? path.join(workspaceRoot, '.github', 'pull_request_template.md') : undefined);
   const issueTemplateCount = await countIssueTemplates(workspaceRoot);
   const autopilot = atlas.toolApprovalManager.isAutopilot();
@@ -23019,10 +23019,8 @@ function countBranchImpactCategories(paths: readonly string[]): Array<{ name: st
     .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name));
 }
 
-async function collectBranchOwnership(
-  workspaceRoot: string,
-  changedPaths: readonly string[],
-): Promise<BranchOwnershipMatch> {
+export async function readWorkspaceCodeowners(workspaceRoot: string | undefined): Promise<string | undefined> {
+  if (!workspaceRoot) return undefined;
   const candidates = [
     path.join(workspaceRoot, '.github', 'CODEOWNERS'),
     path.join(workspaceRoot, 'CODEOWNERS'),
@@ -23030,11 +23028,21 @@ async function collectBranchOwnership(
   ];
   for (const candidate of candidates) {
     try {
-      const content = await fs.readFile(candidate, 'utf8');
-      return matchBranchCodeowners(parseBranchCodeowners(content), changedPaths);
+      return await fs.readFile(candidate, 'utf8');
     } catch {
       // GitHub uses the first CODEOWNERS file in this same search order.
     }
+  }
+  return undefined;
+}
+
+async function collectBranchOwnership(
+  workspaceRoot: string,
+  changedPaths: readonly string[],
+): Promise<BranchOwnershipMatch> {
+  const content = await readWorkspaceCodeowners(workspaceRoot);
+  if (content !== undefined) {
+    return matchBranchCodeowners(parseBranchCodeowners(content), changedPaths);
   }
   return {
     owners: [],
@@ -25107,7 +25115,7 @@ async function detectDirectorSignals(workspaceRoot: string): Promise<ProjectDire
 
   // CODEOWNERS owner handles.
   try {
-    const raw = await fs.readFile(path.join(workspaceRoot, '.github', 'CODEOWNERS'), 'utf-8');
+    const raw = await readWorkspaceCodeowners(workspaceRoot) ?? '';
     const handles = new Set<string>();
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim();
