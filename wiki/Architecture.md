@@ -84,6 +84,14 @@ could change something as it starts; if the attempt then fails, the turn stops, 
 and suggests checking `git status` and `git log -3` before asking again. A subscription agent running
 its own tools is treated the same once it has the prompt, because AtlasMind cannot see which of them ran.
 
+**With no model to pick, nothing is sent, and you're told why.** If every model is switched off or nothing
+is set up, the router has no candidate. It used to substitute the built-in `local/echo-1` placeholder,
+which repeats the last message it was given, so AtlasMind's own instructions came back looking like an
+answer. Now the Orchestrator asks the local adapter whether it would only echo
+(`LocalEchoAdapter.echoesInsteadOfAnswering`), and if so it refuses the turn with a sentence from
+`ModelRouter.describeRoutingAvailability`: which providers are switched off, which are on but have every
+chat model switched off or list none, and how many aren't set up or aren't responding.
+
 **A turn does not end on a promise.** A reply that only says which change is coming ("I will now edit
 `README.md` to …"), with no file written yet, is sent back once with an instruction to make the change.
 If the model announces again, the reply ends with an **Announced, not done** notice and the "What Atlas

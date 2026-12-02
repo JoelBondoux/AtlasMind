@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.527.1] - 2026-12-01
+
+### Fixed
+
+- A chat turn with no model to route to no longer answers with the built-in `local/echo-1`
+  placeholder. With every provider switched off, or every model behind a reachable LM Studio or
+  Unsloth Studio switched off in AtlasMind, the turn used to "succeed" on the echo adapter. That
+  adapter repeats the last message it was given, so AtlasMind's own continuation instructions were
+  shown as the answer. The turn now sends nothing and says why: which providers are switched off,
+  which are on but have every chat model switched off or list none, how many models are paused
+  after a failure, and how many providers are not set up or not responding. A fresh install is told
+  to set up a provider rather than to switch something back on.
+- The Models view's provider summary no longer says "Mixed state: Some child models are disabled"
+  when none are enabled. A provider with every model switched off now reads **Not routable**, and a
+  partial one says how many of its models are off.
+
 ## [0.527.0] - 2026-12-01
 
 ### Fixed

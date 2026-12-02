@@ -270,7 +270,7 @@ Central coordinator. Receives a `TaskRequest` and:
 2. Gathers relevant memory slices via `MemoryManager.queryRelevant()`.
 3. Resolves the agent's enabled skill eligibility pool, reads the project's declared delivery vocabulary (`ProjectVocabulary`), and narrows the pool for the current request — at most 12 tools for `task-scoped` agents and at most 24 for any policy.
 4. Builds a task profile via `TaskProfiler`, including whether the selected turn needs tool execution.
-5. Picks a model via `ModelRouter.selectModel()`.
+5. Picks a model via `ModelRouter.selectModel()`. A selection the local adapter would only echo (`LocalEchoAdapter.echoesInsteadOfAnswering`: the built-in `local/echo-1` placeholder, or any local model with no endpoint configured) counts as no model, and the turn is refused with `describeNoRoutableModel(ModelRouter.describeRoutingAvailability())` rather than answered with the echo.
 6. Builds callable schemas, accounting for their tokens in prompt budgets, while omitting the former duplicate skills prose.
 7. Composes immutable guardrails, the portable operating contract, the selected role prompt, and the shared plus agent-specific execution rubric.
 8. Builds a context bundle and dispatches execution, enforcing incomplete-delivery and verification gates.
@@ -395,6 +395,8 @@ Utility helpers that build the prompt for Atlas-generated custom skill drafts, n
 ### ModelRouter (`src/core/modelRouter.ts`)
 
 Maintains a map of `ProviderConfig` objects plus provider health state. `selectModel()` accepts `RoutingConstraints`, an optional model whitelist, and an optional `TaskProfile`. It filters by required capabilities, task-profile gates, and provider health before scoring the remaining models using budget mode, speed mode, capability proxies, and task fit. `getModelInfo()` exposes pricing metadata for orchestration cost accounting.
+
+`selectModel()` never returns empty: with no candidate it substitutes `local/echo-1`. `selectBestModel()` returns `undefined` instead. When nothing is routable, `describeRoutingAvailability()` reports why, in terms of the installation rather than the turn. It applies the same availability checks as candidate selection (provider on, provider healthy, model routable, a chat model, not deprecated, not cooling down) and none of the per-turn gates. It returns which providers are switched off, which are unavailable, which list chat models but have none usable (`noUsableModels`), which list none (`noModelsListed`), plus `routableModels` and `coolingDown` counts. The echo placeholder is never counted. `describeNoRoutableModel()` turns that into the chat refusal. A property test asserts that any model `selectBestModel()` can return under any budget or speed belongs to a provider the summary counts as routable.
 
 `function_calling` normally remains a hard capability requirement. The one explicit alternative is delegated provider execution: `modelSatisfiesRequiredCapability()` accepts `ModelInfo.delegatedToolExecution` only when the same turn carries `RoutingConstraints.allowDelegatedToolExecution`. Discovery states capability; the live constraint states authority. Neither one is sufficient alone, so installing or discovering an ACP agent cannot silently make it eligible to act.
 

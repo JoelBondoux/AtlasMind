@@ -2628,8 +2628,13 @@ export async function buildModelSummary(
     sections.push(`**Listed but not routable:** ${heldBack.join(' ')}`);
   }
 
-  if (item.partiallyEnabled) {
-    sections.push('**Mixed state:** Some child models are disabled');
+  // "Some" read as reassurance when the answer was "all": a provider whose every
+  // model is switched off is enabled in name only, and the router cannot pick
+  // anything on it.
+  if (item.partiallyEnabled && enabledModels === 0) {
+    sections.push(`**Not routable:** all ${provider.models.length} models on this provider are switched off, so AtlasMind cannot route to any of them. Switch one back on in the Models view.`);
+  } else if (item.partiallyEnabled) {
+    sections.push(`**Mixed state:** ${provider.models.length - enabledModels} of ${provider.models.length} models are switched off`);
   }
 
   if (profile) {

@@ -4,7 +4,7 @@
 
 <h1 align="center">AtlasMind</h1>
 
-<p align="center"><sub> · <strong>Current source version: 0.527.0</strong> · </sub></p>
+<p align="center"><sub> · <strong>Current source version: 0.527.1</strong> · </sub></p>
 
 
 <p align="center">
@@ -178,6 +178,14 @@ important limits on overrides and compliance claims.
 
 ---
 
+## What's new in 0.527.1
+
+**No model, no pretend answer.** When every model is switched off, a chat turn used to be answered by the
+built-in echo placeholder, which repeated AtlasMind's own instructions back as if a model had written them.
+It now sends nothing and tells you which providers are switched off, which have every model switched off,
+and which aren't set up, so the fix is one click away in the Models view. The provider summary also says
+**Not routable** for a provider whose models are all off, instead of "some child models are disabled".
+
 ## What's new in 0.527.0
 
 **Far fewer approval prompts.** Twenty-two of AtlasMind's own tools, including diagnostics and package
@@ -194,10 +202,6 @@ or a custom skill, or a skill you switched off — the reply offers chips to ena
 chat**, **this project** or **all projects**, and `find-tool` names it instead of searching the
 internet. The MCP Servers tree and panel show each server's chat access; **AtlasMind: Manage Chat
 Tool Access** changes it. Every call still goes through tool approval.
-
-## What's new in 0.525.1
-
-Roadmap synchronization now ignores CRLF vs LF line-ending differences when checking whether `sync-state.json` has changed, fixing a Windows CI check failure.
 
 Only the three newest releases are summarised here. The last Marketplace publication, **v0.516.7**, is
 the build the Marketplace serves; every release, older ones included, is written up in full in

@@ -1278,10 +1278,47 @@
       "evidence": "both mention “roadmap” and “page”",
       "createdAt": "2026-10-18T00:57:48.640Z",
       "createdBy": "contact-email-joelbondoux-net-1"
+    },
+    {
+      "from": "we-need-a-project-dashboard",
+      "to": "when-onboarding-a-new-projec",
+      "origin": "declared",
+      "rule": "shared-subject-phase",
+      "evidence": "both mention “project” and “roadmap” and “associated”",
+      "createdAt": "2026-11-03T00:50:29.505Z",
+      "createdBy": "contact-email-joelbondoux-net-1"
+    },
+    {
+      "from": "we-need-a-project-dashboard",
+      "to": "game-dev-unity-unreal-godot",
+      "origin": "declared",
+      "rule": "shared-subject-phase",
+      "evidence": "both mention “project” and “plan” and “roadmap”",
+      "createdAt": "2026-11-03T00:50:29.505Z",
+      "createdBy": "contact-email-joelbondoux-net-1"
+    },
+    {
+      "from": "we-need-a-project-dashboard",
+      "to": "pr-native-github-automation",
+      "origin": "declared",
+      "rule": "shared-subject-phase",
+      "evidence": "both mention “project” and “roadmap”",
+      "createdAt": "2026-11-03T00:50:29.505Z",
+      "createdBy": "contact-email-joelbondoux-net-1"
+    },
+    {
+      "from": "we-need-a-project-dashboard",
+      "to": "either-have-a-built-in-gnatt",
+      "origin": "declared",
+      "rule": "shared-subject-phase",
+      "evidence": "both mention “project” and “roadmap” and “progress”",
+      "createdAt": "2026-11-03T00:50:29.505Z",
+      "createdBy": "contact-email-joelbondoux-net-1"
     }
   ],
   "suggestLinks": true,
   "dismissed": [],
   "layoutOrientation": "vertical",
-  "updatedAt": "2026-10-18T00:57:48.640Z"
+  "completionLayout": "vertical",
+  "updatedAt": "2026-11-03T00:50:51.562Z"
 }

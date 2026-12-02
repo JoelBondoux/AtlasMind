@@ -74,6 +74,53 @@ describe('buildModelSummary', () => {
     expect(summary).toContain('`Ollama: mistral:latest`');
     expect(summary).toContain('`LM Studio: qwen2.5-coder:1.5b-base`');
   });
+
+  // Field case: "Atlas routed models enabled: 0" beside "Mixed state: Some child
+  // models are disabled" — "some" when the answer was "all", on the provider the
+  // router could not use at all.
+  function providerWithEnabled(enabled: boolean[]): ProviderConfig {
+    return {
+      id: 'openai',
+      displayName: 'OpenAI',
+      apiKeySettingKey: 'atlasmind.provider.openai.apiKey',
+      enabled: true,
+      pricingModel: 'pay-per-token',
+      models: enabled.map((on, index) => ({
+        id: `openai/model-${index}`,
+        provider: 'openai',
+        name: `Model ${index}`,
+        contextWindow: 8192,
+        inputPricePer1k: 0.001,
+        outputPricePer1k: 0.002,
+        capabilities: ['chat'],
+        enabled: on,
+      })),
+    };
+  }
+
+  async function summarize(provider: ProviderConfig): Promise<string> {
+    const atlas = {
+      modelRouter: { listProviders: () => [provider] },
+      providerRegistry: { get: vi.fn() },
+      getModelInfoUrl: () => undefined,
+    } as never;
+    const item = new ModelProviderTreeItem('openai', 'OpenAI', '(⚠)', true, true, true, false, 1);
+    return buildModelSummary(atlas, item);
+  }
+
+  it('says a provider with every model switched off cannot be routed to', async () => {
+    const summary = await summarize(providerWithEnabled([false, false]));
+
+    expect(summary).toContain('**Not routable:** all 2 models on this provider are switched off');
+    expect(summary).not.toContain('Mixed state');
+  });
+
+  it('counts the switched-off models when only some are', async () => {
+    const summary = await summarize(providerWithEnabled([true, false, false]));
+
+    expect(summary).toContain('**Mixed state:** 2 of 3 models are switched off');
+    expect(summary).not.toContain('Not routable');
+  });
 });
 
 describe('collapseAtlasMindSidebarTrees', () => {

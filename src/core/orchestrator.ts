@@ -24,7 +24,7 @@ import { formatCost } from './currencyFormatter.js';
 import type { AgentRegistry } from './agentRegistry.js';
 import { resolveAgentSkillPolicy, type SkillsRegistry } from './skillsRegistry.js';
 import type { ModelRouter } from './modelRouter.js';
-import { estimateCacheablePrefixRatio } from './modelRouter.js';
+import { describeNoRoutableModel, estimateCacheablePrefixRatio } from './modelRouter.js';
 import type { EgressSecretConfirmer, ModelContextOrigin } from './modelEgress.js';
 import { dispatchGuardedCompletion, ModelEgressRefused, originsFromMessages } from './modelEgress.js';
 import { isLocalProviderId } from './backgroundMemoryPolicy.js';
@@ -32,7 +32,7 @@ import { gradeExecutionQuality } from './executionQuality.js';
 import type { MemoryManager } from '../memory/memoryManager.js';
 import type { CostTracker } from './costTracker.js';
 import type { ProviderRegistry } from '../providers/index.js';
-import { LOCAL_ECHO_RESPONSE_PREFIX } from '../providers/registry.js';
+import { LOCAL_ECHO_RESPONSE_PREFIX, type LocalEchoAdapter } from '../providers/registry.js';
 import { inferParametersBillions } from '../providers/modelMetadataInference.js';
 import { isCapacityDeferral } from './localModelArbiter.js';
 import type { ChatMessage, CompletionRequest, CompletionResponse, DelegatedToolCall, DelegatedTurnObserver, ProviderAdapter, ToolCall, ToolDefinition } from '../providers/adapter.js';
@@ -2484,7 +2484,11 @@ export class Orchestrator {
 
     // A pin narrows eligible candidates; it cannot resurrect a model the router
     // rejected (including stale transcription metadata that still claims chat).
-    const initialModel = selectedInitialModel;
+    // `selectModel` also falls back to `local/echo-1` when nothing is routable;
+    // a model that would only echo is no model, so the turn takes the refusal below.
+    const initialModel = selectedInitialModel && this.wouldEchoInsteadOfAnswering(selectedInitialModel)
+      ? undefined
+      : selectedInitialModel;
 
     // ── The project's declared testing policy, for any turn that could change
     // behaviour ─────────────────────────────────────────────────────────────
@@ -2608,7 +2612,7 @@ export class Orchestrator {
       finalAttempt = {
         model: previewModel,
         completion: {
-          content: 'No enabled healthy models currently satisfy the routing requirements for this task.',
+          content: describeNoRoutableModel(this.router.describeRoutingAvailability()),
           model: previewModel,
           inputTokens: estimatedPromptTokens,
           outputTokens: 0,
@@ -5817,6 +5821,17 @@ export class Orchestrator {
       ...(stages === undefined ? {} : { stages }),
       ...(branches === undefined ? {} : { branches }),
     };
+  }
+
+  /**
+   * Whether the adapter serving this model would repeat the prompt back rather
+   * than ask a model. Only the real local adapter can say yes; any other adapter,
+   * including a test double registered under `local`, is taken at its word.
+   */
+  private wouldEchoInsteadOfAnswering(modelId: string): boolean {
+    const providerId = resolveProviderIdForModel(modelId, this.router, 'local');
+    const adapter = this.providers.get(providerId) as Partial<Pick<LocalEchoAdapter, 'echoesInsteadOfAnswering'>> | undefined;
+    return adapter?.echoesInsteadOfAnswering?.(modelId) === true;
   }
 
   /**

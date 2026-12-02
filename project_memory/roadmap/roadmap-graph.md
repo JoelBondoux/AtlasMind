@@ -4,11 +4,13 @@
 > `improvement-plan.md`; this file holds the deadlines, estimates, branch names
 > and dependency links that a markdown checkbox cannot carry.
 
-Last updated: 2026-10-18T00:57:48.640Z
+Last updated: 2026-11-03T00:50:51.562Z
 
 Suggested links: on — AtlasMind proposes links, and nothing is applied until somebody accepts it
 
 Layout: vertical — the tree runs top to bottom. Nodes moved by hand keep their position whichever way the tree runs.
+
+Delivered layout: vertical. Delivered pins are independent of plan positions.
 
 ## Nodes
 
@@ -149,6 +151,10 @@ Layout: vertical — the tree runs top to bottom. Nodes moved by hand keep their
 | `we-need-a-project-dashboard` | `roadmap-nodes-should-have-a` | accepted suggestion (shared-subject-phase) | 2026-10-18 · contact-email-joelbondoux-net-1 |
 | `we-need-a-project-dashboard` | `roadmap-gates-should-have-a` | accepted suggestion (shared-subject-phase) | 2026-10-18 · contact-email-joelbondoux-net-1 |
 | `we-need-a-project-dashboard` | `roadmap-canvas-for-the-deliv` | accepted suggestion (shared-subject-phase) | 2026-10-18 · contact-email-joelbondoux-net-1 |
+| `we-need-a-project-dashboard` | `when-onboarding-a-new-projec` | accepted suggestion (shared-subject-phase) | 2026-11-03 · contact-email-joelbondoux-net-1 |
+| `we-need-a-project-dashboard` | `game-dev-unity-unreal-godot` | accepted suggestion (shared-subject-phase) | 2026-11-03 · contact-email-joelbondoux-net-1 |
+| `we-need-a-project-dashboard` | `pr-native-github-automation` | accepted suggestion (shared-subject-phase) | 2026-11-03 · contact-email-joelbondoux-net-1 |
+| `we-need-a-project-dashboard` | `either-have-a-built-in-gnatt` | accepted suggestion (shared-subject-phase) | 2026-11-03 · contact-email-joelbondoux-net-1 |
 
 ## How a link gets suggested
 
