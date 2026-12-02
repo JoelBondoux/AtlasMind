@@ -4,7 +4,7 @@
 
 <h1 align="center">AtlasMind</h1>
 
-<p align="center"><sub> · <strong>Current source version: 0.509.1</strong> · </sub></p>
+<p align="center"><sub> · <strong>Current source version: 0.509.2</strong> · </sub></p>
 
 
 <p align="center">
@@ -178,6 +178,14 @@ important limits on overrides and compliance claims.
 
 ---
 
+## What's new in 0.509.2
+
+**No model, no pretend answer.** When every model is switched off, a chat turn used to be answered by the
+built-in echo placeholder, which repeated AtlasMind's own instructions back as if a model had written them.
+It now sends nothing and tells you which providers are switched off, which have every model switched off,
+and which aren't set up, so the fix is one click away in the Models view. The provider summary also says
+**Not routable** for a provider whose models are all off, instead of "some child models are disabled".
+
 ## What's new in 0.509.1
 
 The last Marketplace publication is now **v0.509.0**, which carries everything since v0.504.4: the CI
@@ -192,14 +200,6 @@ or Always this computer. In Automatic, switched workflows run on GitHub until it
 billing, then on your local runner. Pull requests from other repositories and bot-started runs
 always stay on GitHub. Local CI limits now change on the page, and open sections no longer close
 every time the dashboard refreshes.
-
-## What's new in 0.508.1
-
-**ACP failures stay failures.** Failed agent probes no longer become routing candidates through a
-healthy sibling, and an unknown agent cannot fall through to another subscription. The observed
-legacy Codex warning-plus-HTTP-error response is rejected even when its adapter says the turn ended
-normally. ACP agent commands and runtime pins belong in User settings; this repository no longer
-shadows them. See [ACP troubleshooting](docs/model-routing.md#acp-runtime-and-sign-in-checks).
 
 Only the three newest releases are summarised here. The last Marketplace publication, **v0.509.0**, is
 the build the Marketplace serves; every release, older ones included, is written up in full in

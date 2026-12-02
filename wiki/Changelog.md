@@ -19,6 +19,16 @@ Older entries below describe the software as it was at the time and are delibera
 
 ---
 
+## v0.509.2 -- No model, no pretend answer
+
+When every model is switched off (all providers off, or every model behind a running LM Studio or Unsloth
+Studio switched off in AtlasMind), a chat turn used to be answered by the built-in `local/echo-1`
+placeholder, which repeated AtlasMind's own instructions back as if a model had written them. The turn now
+sends nothing and says which providers are switched off, which have every chat model switched off or list
+none, and which aren't set up or aren't responding. A fresh install is pointed at Model Providers rather
+than at a toggle. The Models view's provider summary reads **Not routable** when all of a provider's
+models are off, instead of "some child models are disabled".
+
 ## v0.509.1 -- Published baseline refreshed
 
 The README now names v0.509.0 as the last Marketplace publication.

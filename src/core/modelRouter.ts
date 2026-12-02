@@ -815,6 +815,78 @@ export class ModelRouter {
   }
 
   /**
+   * Why nothing can be routed to, in terms an operator can act on.
+   *
+   * Walks the availability checks `getCandidateModels` applies — provider
+   * switched on, provider healthy, model routable, a chat model, not past its
+   * deprecation date, not cooling down after a failure — and none of the
+   * per-turn gates (budget, speed, capabilities, pins). Those describe one task;
+   * these describe the installation, and keeping them apart is what lets a
+   * refusal say "every model is switched off" rather than blame a requirement
+   * nobody set. The built-in echo placeholder is never counted: it is what the
+   * router substitutes when there is nothing, not something to route to.
+   */
+  describeRoutingAvailability(): RoutingAvailability {
+    const switchedOff: string[] = [];
+    const unavailable: string[] = [];
+    const noUsableModels: string[] = [];
+    const noModelsListed: string[] = [];
+    let routableModels = 0;
+    let coolingDown = 0;
+    const now = Date.now();
+
+    for (const provider of this.providers.values()) {
+      if (!provider.enabled) {
+        switchedOff.push(provider.displayName);
+        continue;
+      }
+      if (!this.isProviderHealthy(provider.id)) {
+        unavailable.push(provider.displayName);
+        continue;
+      }
+      let usable = 0;
+      let listed = 0;
+      for (const model of provider.models) {
+        if (isBuiltinLocalEchoModel(model) || !isRoutableChatModel(model)) {
+          continue;
+        }
+        listed += 1;
+        if (!this.isModelRoutable(model)) {
+          continue;
+        }
+        if (model.deprecatedAt && new Date(model.deprecatedAt) <= new Date(now)) {
+          continue;
+        }
+        const failure = this.modelFailures.get(model.id);
+        if (failure && (failure.retired || now - new Date(failure.failedAt).getTime() < MODEL_FAILURE_TTL_MS)) {
+          if (!failure.retired) {
+            coolingDown += 1;
+            usable += 1;
+          }
+          continue;
+        }
+        usable += 1;
+        routableModels += 1;
+      }
+      if (listed === 0) {
+        noModelsListed.push(provider.displayName);
+      } else if (usable === 0) {
+        noUsableModels.push(provider.displayName);
+      }
+    }
+
+    return {
+      providerCount: this.providers.size,
+      switchedOff,
+      unavailable,
+      noUsableModels,
+      noModelsListed,
+      routableModels,
+      coolingDown,
+    };
+  }
+
+  /**
    * Select models for N parallel slots.
    *
    * Fills subscription/free slots first, then overflows to the best
@@ -1539,6 +1611,93 @@ function scoreSpeedTier(tier: Exclude<SpeedMode, 'auto'>): number {
 
 function isBuiltinLocalEchoModel(model: ModelInfo): boolean {
   return model.provider === 'local' && model.id === 'local/echo-1';
+}
+
+/** What `ModelRouter.describeRoutingAvailability` found. Provider entries are display names. */
+export interface RoutingAvailability {
+  providerCount: number;
+  /** Switched off by the operator (provider toggle, or ACP with no agent named). */
+  switchedOff: string[];
+  /** Switched on, but not set up, failing its health check, or paused this session. */
+  unavailable: string[];
+  /** Switched on and healthy, listing chat models of which none may be routed to (switched off or retired). */
+  noUsableModels: string[];
+  /** Switched on and healthy, listing no chat model at all (the echo placeholder does not count). */
+  noModelsListed: string[];
+  /** Chat models that could take a turn right now, before any per-turn gate. */
+  routableModels: number;
+  /** Chat models that would be routable but for a recent failure. */
+  coolingDown: number;
+}
+
+/** At most this many names in one clause; the rest are counted. */
+const AVAILABILITY_NAME_LIMIT = 6;
+
+function listNames(names: readonly string[]): string {
+  if (names.length <= AVAILABILITY_NAME_LIMIT) {
+    return names.join(', ');
+  }
+  return `${names.slice(0, AVAILABILITY_NAME_LIMIT).join(', ')} and ${names.length - AVAILABILITY_NAME_LIMIT} more`;
+}
+
+/**
+ * The refusal a chat turn gives when the router has nothing to send it to.
+ *
+ * Exists because the alternative was the echo placeholder: the turn ran on
+ * `local/echo-1`, which parrots the last user message back, and the operator
+ * read an internal continuation prompt as AtlasMind's answer with no hint that
+ * every model was switched off. So the sentence names what is switched off and
+ * what is unreachable, and when models *are* available it says the turn's own
+ * requirements excluded them instead — the two need opposite fixes.
+ */
+export function describeNoRoutableModel(availability: RoutingAvailability): string {
+  if (availability.providerCount === 0) {
+    return 'No model providers are registered, so nothing was sent.';
+  }
+
+  if (availability.routableModels > 0) {
+    const models = availability.routableModels === 1 ? '1 model is' : `${availability.routableModels} models are`;
+    return 'No enabled healthy models currently satisfy the routing requirements for this task, so nothing was sent. '
+      + `${models} available, but none meets this turn's needs — its budget or speed setting, a capability it requires, `
+      + 'or the models this agent is pinned to.';
+  }
+
+  const reasons: string[] = [];
+  const { switchedOff, noUsableModels, noModelsListed, unavailable, coolingDown, providerCount } = availability;
+  if (switchedOff.length > 0) {
+    reasons.push(`${switchedOff.length} of ${providerCount} providers are switched off (${listNames(switchedOff)})`);
+  }
+  if (noUsableModels.length > 0) {
+    const verb = noUsableModels.length === 1 ? 'is on but has' : 'are on but have';
+    reasons.push(`${listNames(noUsableModels)} ${verb} every chat model switched off`);
+  }
+  if (noModelsListed.length > 0) {
+    const verb = noModelsListed.length === 1 ? 'is on but lists' : 'are on but list';
+    reasons.push(`${listNames(noModelsListed)} ${verb} no chat models`);
+  }
+  if (coolingDown > 0) {
+    reasons.push(coolingDown === 1
+      ? '1 model is paused after a recent failure'
+      : `${coolingDown} models are paused after a recent failure`);
+  }
+  if (unavailable.length > 0) {
+    reasons.push(unavailable.length === 1
+      ? '1 provider is not set up or not responding'
+      : `${unavailable.length} providers are not set up or not responding`);
+  }
+
+  // Something switched off is fixed where it was switched off; nothing set up is
+  // fixed by setting a provider up. Telling a fresh install to "switch a model
+  // back on" sends somebody looking for a toggle that does not exist.
+  const advice = switchedOff.length > 0 || noUsableModels.length > 0
+    ? 'Switch a provider or a model back on in the AtlasMind Models view, then ask again.'
+    : 'Set up a provider in AtlasMind\'s Model Providers panel, or start a local runtime it is configured to reach, then ask again.';
+
+  return [
+    'No model is available to route this turn to, so nothing was sent.',
+    reasons.length > 0 ? `${reasons.join('; ')}.` : '',
+    advice,
+  ].filter(Boolean).join(' ');
 }
 
 /** Returns a numeric reasoning depth for a model, regardless of whether it

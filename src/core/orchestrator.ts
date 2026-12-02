@@ -15,7 +15,7 @@ import { formatCost } from './currencyFormatter.js';
 import type { AgentRegistry } from './agentRegistry.js';
 import { resolveAgentSkillPolicy, type SkillsRegistry } from './skillsRegistry.js';
 import type { ModelRouter } from './modelRouter.js';
-import { estimateCacheablePrefixRatio } from './modelRouter.js';
+import { describeNoRoutableModel, estimateCacheablePrefixRatio } from './modelRouter.js';
 import type { EgressSecretConfirmer, ModelContextOrigin } from './modelEgress.js';
 import { dispatchGuardedCompletion, ModelEgressRefused, originsFromMessages } from './modelEgress.js';
 import { isLocalProviderId } from './backgroundMemoryPolicy.js';
@@ -23,7 +23,7 @@ import { gradeExecutionQuality } from './executionQuality.js';
 import type { MemoryManager } from '../memory/memoryManager.js';
 import type { CostTracker } from './costTracker.js';
 import type { ProviderRegistry } from '../providers/index.js';
-import { LOCAL_ECHO_RESPONSE_PREFIX } from '../providers/registry.js';
+import { LOCAL_ECHO_RESPONSE_PREFIX, type LocalEchoAdapter } from '../providers/registry.js';
 import { inferParametersBillions } from '../providers/modelMetadataInference.js';
 import { isCapacityDeferral } from './localModelArbiter.js';
 import type { ChatMessage, CompletionResponse, ProviderAdapter, ToolCall, ToolDefinition } from '../providers/adapter.js';
@@ -2280,7 +2280,16 @@ export class Orchestrator {
           baseTaskProfile,
         );
 
-    const initialModel = selectedInitialModel ?? agent.allowedModels?.find(modelId => this.router.getModelInfo(modelId));
+    const routedInitialModel = selectedInitialModel ?? agent.allowedModels?.find(modelId => this.router.getModelInfo(modelId));
+    // `selectModel` never comes back empty: with nothing routable it substitutes
+    // the built-in `local/echo-1` placeholder, and the local adapter answers that
+    // by repeating the last user message. A turn with every model switched off
+    // therefore "succeeded" on the echo and showed the operator AtlasMind's own
+    // continuation prompt as its answer. A model that would only echo is no
+    // model, so the turn takes the refusal below, which says what is switched off.
+    const initialModel = routedInitialModel && this.wouldEchoInsteadOfAnswering(routedInitialModel)
+      ? undefined
+      : routedInitialModel;
 
     // ── The project's declared testing policy, for any turn that could change
     // behaviour ─────────────────────────────────────────────────────────────
@@ -2404,7 +2413,7 @@ export class Orchestrator {
       finalAttempt = {
         model: previewModel,
         completion: {
-          content: 'No enabled healthy models currently satisfy the routing requirements for this task.',
+          content: describeNoRoutableModel(this.router.describeRoutingAvailability()),
           model: previewModel,
           inputTokens: estimatedPromptTokens,
           outputTokens: 0,
@@ -5352,6 +5361,17 @@ export class Orchestrator {
       ...(stages === undefined ? {} : { stages }),
       ...(branches === undefined ? {} : { branches }),
     };
+  }
+
+  /**
+   * Whether the adapter serving this model would repeat the prompt back rather
+   * than ask a model. Only the real local adapter can say yes; any other adapter,
+   * including a test double registered under `local`, is taken at its word.
+   */
+  private wouldEchoInsteadOfAnswering(modelId: string): boolean {
+    const providerId = resolveProviderIdForModel(modelId, this.router, 'local');
+    const adapter = this.providers.get(providerId) as Partial<Pick<LocalEchoAdapter, 'echoesInsteadOfAnswering'>> | undefined;
+    return adapter?.echoesInsteadOfAnswering?.(modelId) === true;
   }
 
   /**
