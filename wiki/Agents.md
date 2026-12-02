@@ -118,6 +118,23 @@ policy and release routine rather than importing AtlasMind's habits into your re
 
 ---
 
+## Work that arrives from Buzz
+
+A Buzz identity can be bound to an AtlasMind agent, so a colleague's or a bot's messages land with the
+right specialist. If you revoke an identity (**AtlasMind: Revoke a Buzz Identity**), its messages — and
+those of any agent it authorised — stop reaching any agent at all, whatever it is bound to.
+
+### One Buzz identity, a team behind it
+
+**AtlasMind: Recommend Buzz Personas** suggests a few Buzz identities — AM Engineer, AM Business,
+AM Marketing, AM Research, AM Oversight — each backed by a team of your agents. Each suggestion shows
+why each agent is in it. One agent can be in several teams. The advisors that only read stay in
+AM Oversight, so it can still review independently. A saved persona answers in Buzz as one author, and
+picks its worker only from its own members. A question none of them fits goes to the team's lead, never
+to an agent outside the team. **AtlasMind: Prepare Buzz Persona Deployment** writes the recipe that tells
+Buzz how to launch it, and **AtlasMind: Verify Buzz Persona Deployment** records which Buzz identity
+answered its signed check. The Director page's *Buzz agents* card shows where each persona stands.
+
 ## Agents can ask each other
 
 An agent that hits something outside its speciality can hand the question to a better-placed colleague
@@ -365,6 +382,13 @@ Skills, Models & budget, Testing and Maintenance, with advanced groups collapsed
 | **Advanced — every enabled skill** | Everything, *including integrations installed after you created the agent* |
 
 The third is deliberately separate, because its scope grows on its own.
+
+An agent's own list never admits a connected MCP server or a custom skill you did not name. You can
+extend what **chat** may use without editing any agent: allow a server or skill for one chat, this
+project or all projects (a chip under a reply, or **AtlasMind: Manage Chat Tool Access**). A grant only
+adds to the eligible pool for that chat — an agent's allowlist, a read-only persona's ceiling and the
+handoff intersection rule are unchanged, and a tool you switched off stays off unless you grant that
+one skill.
 
 Task-scoped selection carries unfinished work across short follow-ups. If the current session says a
 source edit is still outstanding, a direct instruction such as `commit and push` receives the bounded

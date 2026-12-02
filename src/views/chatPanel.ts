@@ -19,6 +19,7 @@ import type {
   PendingToolApprovalRequest,
   ProjectRunRecord,
   ProjectRunReviewDecision,
+  SessionApprovalMode,
   TaskImageAttachment,
   ToolApprovalDecision,
   TurnProvenance,
@@ -281,6 +282,12 @@ interface ChatContextMeter {
 
 interface ChatPanelState {
   activeSurface: 'chat' | 'run';
+  /**
+   * For each grant key a reply in this transcript offered, where it is granted
+   * now — so a chip can say "enabled for this project" instead of offering
+   * again. Keys only, never the registry.
+   */
+  toolGrantScopes?: Record<string, Array<'session' | 'project' | 'global'>>;
   chatFontScale?: number;
   selectedSessionId: string;
   selectedMessageId?: string;
@@ -350,7 +357,7 @@ interface ChatPanelState {
   recoveryNotice?: ChatPanelRecoveryNotice;
   selectedRun?: ChatPanelRunSummary;
   autopilotEnabled?: boolean;
-  approvalMode?: 'ask' | 'auto' | 'bypass';
+  approvalMode?: SessionApprovalMode;
   /** Name of the active workspace folder, announced in the sidebar brand header. */
   projectName?: string;
 }
@@ -808,6 +815,9 @@ export class ChatPanel {
         // results and asks for confirmation before adding anything.
         await vscode.commands.executeCommand('atlasmind.ard.installEntry', message.payload.identifier);
         return;
+      case 'grantToolAccess':
+        await this.handleGrantToolAccess(message.payload);
+        return;
       case 'resolveLoopDecision':
         if (message.payload?.id === 'buzz-guide') {
           // Look the action up rather than trusting the message to name one.
@@ -913,6 +923,8 @@ export class ChatPanel {
         }
         this.atlas.sessionConversation.deleteSession(message.payload);
         await this.atlas.sessionContextManager?.deleteSession(message.payload);
+        // A "this chat" grant belongs to the conversation, so it goes with it.
+        this.atlas.toolGrants?.clearSession(message.payload);
         this.selectedSessionId = this.atlas.sessionConversation.getActiveSessionId();
         this.selectedMessageId = undefined;
         this.selectedRunId = undefined;
@@ -2941,6 +2953,45 @@ export class ChatPanel {
     }, COALESCED_SYNC_INTERVAL_MS);
   }
 
+  /**
+   * A grant chip was pressed. The key must be one this reply itself offered —
+   * a crafted message can name a key, but only one the host already put on
+   * screen — and it is resolved against the live registries before anything
+   * is granted. "This chat" grants straight away; wider scopes confirm.
+   */
+  private async handleGrantToolAccess(payload: { entryId: string; key: string; scope: 'session' | 'project' | 'global' }): Promise<void> {
+    const sessionId = this.selectedSessionId;
+    const entry = this.atlas.sessionConversation.getTranscript(sessionId).find(candidate => candidate.id === payload.entryId);
+    const offered = entry?.role === 'assistant'
+      ? entry.meta?.toolGrantSuggestions?.find(suggestion => suggestion.key === payload.key)
+      : undefined;
+    if (!offered || !this.atlas.toolGrants) {
+      await this.host.webview.postMessage({ type: 'status', payload: 'That offer is no longer available. Ask again to see current options.' });
+      return;
+    }
+    const { applyToolGrant } = await import('./toolGrantActions.js');
+    const outcome = await applyToolGrant(this.atlas, { key: offered.key, scope: payload.scope, sessionId });
+    await this.host.webview.postMessage({ type: 'status', payload: outcome.message });
+    await this.syncState();
+  }
+
+  /** Where each key this transcript offered is granted now, for the chips. */
+  private collectToolGrantScopes(transcript: readonly SessionTranscriptEntry[]): Record<string, Array<'session' | 'project' | 'global'>> | undefined {
+    const store = this.atlas.toolGrants;
+    if (!store) {
+      return undefined;
+    }
+    const scopes: Record<string, Array<'session' | 'project' | 'global'>> = {};
+    for (const entry of transcript) {
+      for (const suggestion of entry.meta?.toolGrantSuggestions ?? []) {
+        if (!(suggestion.key in scopes)) {
+          scopes[suggestion.key] = store.scopesFor(suggestion.key, this.selectedSessionId);
+        }
+      }
+    }
+    return Object.keys(scopes).length > 0 ? scopes : undefined;
+  }
+
   private async syncState(options?: { reuseProviderList?: boolean }): Promise<void> {
     if (this._isDisposed) return;
     // Enumerating providers touches credential storage, and which providers are
@@ -3001,8 +3052,10 @@ export class ChatPanel {
 
     const storedFontScale = this.atlas.extensionContext?.globalState?.get<number>(FONT_SCALE_STORAGE_KEY);
 
+    const toolGrantScopes = this.collectToolGrantScopes(transcript);
     const payload: ChatPanelState = {
       activeSurface: this.activeSurface,
+      ...(toolGrantScopes ? { toolGrantScopes } : {}),
       ...(typeof storedFontScale === 'number' ? { chatFontScale: storedFontScale } : {}),
       selectedSessionId: this.selectedSessionId,
       ...(this.selectedMessageId ? { selectedMessageId: this.selectedMessageId } : {}),
@@ -3505,7 +3558,7 @@ export class ChatPanel {
       args: [...directive.spec.approvalArgsPrefix, directive.commandLine],
     });
 
-    if (this.atlas.toolApprovalManager?.shouldBypass(taskId, policy)) {
+    if (this.atlas.toolApprovalManager?.shouldBypass(taskId, policy, 'terminal-run')) {
       return;
     }
 
@@ -3524,6 +3577,8 @@ export class ChatPanel {
 
     switch (decision) {
       case 'allow-once':
+        return;
+      case 'allow-category':
         return;
       case 'bypass-task':
         return;
@@ -5668,6 +5723,8 @@ function describeApprovalDecision(decision: ToolApprovalDecision): string {
   switch (decision) {
     case 'allow-once':
       return 'Allowed this tool call once.';
+    case 'allow-category':
+      return 'Allowed this kind of action for the rest of this task.';
     case 'bypass-task':
       return 'Bypassing approvals for the rest of this task.';
     case 'autopilot':

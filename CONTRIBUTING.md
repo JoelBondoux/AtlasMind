@@ -5,6 +5,19 @@ single-use and retained sessions; a legacy Codex warning-plus-HTTP-error respons
 when its prompt result says `end_turn`. Keep runtime paths in local User settings, never in a PR.
 See [ACP runtime and sign-in checks](docs/model-routing.md#acp-runtime-and-sign-in-checks).
 
+Adding an ACP agent to `ACP_ASKING_MODES` (`src/providers/acpPermission.ts`) requires a live check,
+not a reading of its docs: ask the real agent to write a file and to run a command, and confirm each
+arrives as `session/request_permission` and that refusing it leaves nothing behind. Mode names are
+no guide — Codex's asking mode is `read-only`, and its default `agent` never asks. Record the agent
+version and date in `verifiedWith`. The same applies to `ACP_MESSAGE_IDENTIFYING_AGENTS` and
+`ACP_AGENT_PATH_VARIABLES`: capture the raw `session/update` stream or launch the binary first.
+
+A provider that implements `runDelegatedTurn` must refuse when it cannot act (never degrade to a
+completion), must not retry a delegated turn, must call `beforeApprove` after its own permission
+policy approves and before the approval is sent — a throw is a refusal — and must report each call's
+file paths in `locations`. Callers reach it only through `completeWithRetry` with a `dispatch`, so the
+egress guard still clears the prompt; `tests/security/modelEgressBoundary.test.ts` fails otherwise.
+
 ## Development Setup
 
 1. Clone the repo and install dependencies:
@@ -82,7 +95,7 @@ authoritative — the bullets here name values, they do not restate rules.
 - This repository runs the **`solo` profile**: required CI plus PR-only merges on `main`, and **zero required approvals**. That is a deliberate choice, not an omission — see the specification's §8.
 - Merge feature work into `develop` when CI checks pass.
 - Promote `develop` into `main` only for an intentional release, via the `Release — promote develop to main` workflow.
-- For a normal release, run `npm run tag:release` after the release PR merges and let CI publish. **Do not run `npm run publish:release`** — it publishes *and* pushes the tag, and the tag push makes CI publish again. Use `npm run publish:pre-release` only for explicit opt-in pre-release cuts.
+- For a normal release, run `npm run tag:release` after the release PR merges. The next scheduled publish window runs the release gate and publishes the release only if it passes, at most twice a UK day; see [docs/releasing.md](docs/releasing.md). `npm run release:gate` checks a tagged checkout without publishing.
 
 ### Issues and Project Tracking
 - Create bugs and features using the issue templates under `.github/ISSUE_TEMPLATE/`.

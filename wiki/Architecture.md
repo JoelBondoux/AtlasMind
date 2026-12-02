@@ -1,5 +1,11 @@
 # Architecture
 
+Roadmap cleanup and document reconciliation keep their editing intent through tool selection and
+exploration limits. An unapplied edit is retried and may escalate before side effects; if unfinished,
+`stoppedWithoutChanges` in the execution artifacts keeps chat, model history and project results
+from reporting it complete. Read-only requests, dry runs, delegated ACP execution and inspected
+documents needing no changes are treated separately; approval and eligibility limits still apply.
+
 Session approval modes live in `src/core/toolApprovalManager.ts` and `src/core/approvalModes.ts`.
 Auto uses an isolated, tool-free Orchestrator review with guarded egress and separate spend records;
 Bypass grants eligible prompts; Ask revokes session/task/category grants. The host-only
@@ -77,6 +83,14 @@ starting over on a repository the last one had already changed. AtlasMind now no
 could change something as it starts; if the attempt then fails, the turn stops, says what had started,
 and suggests checking `git status` and `git log -3` before asking again. A subscription agent running
 its own tools is treated the same once it has the prompt, because AtlasMind cannot see which of them ran.
+
+**With no model to pick, nothing is sent, and you're told why.** If every model is switched off or nothing
+is set up, the router has no candidate. It used to substitute the built-in `local/echo-1` placeholder,
+which repeats the last message it was given, so AtlasMind's own instructions came back looking like an
+answer. Now the Orchestrator asks the local adapter whether it would only echo
+(`LocalEchoAdapter.echoesInsteadOfAnswering`), and if so it refuses the turn with a sentence from
+`ModelRouter.describeRoutingAvailability`: which providers are switched off, which are on but have every
+chat model switched off or list none, and how many aren't set up or aren't responding.
 
 **A turn does not end on a promise.** A reply that only says which change is coming ("I will now edit
 `README.md` to …"), with no file written yet, is sent back once with an instruction to make the change.
@@ -318,6 +332,16 @@ missing or mismatched marker and falls back to the current transcript. Clear, de
 regenerate wait for invalidation, so an older background summary cannot reintroduce a turn the operator
 removed.
 
+Project Memory is the source of truth for simple facts, and **every agent keeps it current, not only
+AtlasMind's**: its memory agent runs only on AtlasMind chat turns, so after each import AtlasMind writes a
+*Project Memory is the source of truth* rule into every agent instruction file, in its own managed block
+(`src/utils/testingProtocolSync.ts`). **Maintained pages are never overwritten by import** — those listed
+under *Maintained Pages* in `project_soul.md`, and any page at an import path without an import footer
+(`src/bootstrap/maintainedPages.ts`) — and an edited import whose sources moved on is listed under
+*Needs Attention* in `index/import-freshness.md`. A contradiction between memory, docs and code that an
+agent cannot settle in the same change is recorded in `operations/contradictions.md`, and AtlasMind keeps
+its open entries visible (start-up notice, freshness report, Atlas's chat context) until they are ticked.
+
 Game integration begins at the persistence boundary rather than with an engine command. The future
 `game.json` profile is registered at schema v1 before any writer exists, while project composition stays
 inside the existing v1 workflow document. That declaration now round-trips with unknown fields preserved
@@ -337,11 +361,18 @@ Perforce boundary as `not-visible` rather than zero.
 | **Routine planner** | Works out the exact commands a routine will run, so they can be shown to you before they are |
 | **Commit message drafter** | Describes your staged diff in the Source Control box. Writes text; never commits |
 | **Provider adapters** | One per model provider, behind a shared contract |
-| **ACP adapter** | Drives a subscription coding agent as a model provider |
+| **ACP adapter** | Drives a subscription coding agent as a model provider. Every session is put into the agent's verified asking mode first, so its edits and commands reach the approval gate |
+| **Chat tool grants** | Which installed tools chat may use beyond a built-in agent's own list. A person grants a connected MCP server or a skill to one chat, this project or all projects; it is kept in VS Code state, never settings. Admission only — approval, tool pins and the taint gate still apply |
 | **MCP registry** | Connects external tool servers and dispatches their tools. Every tool is pinned; a tool that is new, changed, or flagged by the description scan is held until you approve it |
 | **Resource discovery** | Finds new servers, agents and skills — from Settings, or from chat when no installed tool fits |
 | **Voice** | Speech in and out — cloud, your OS, or fully on-device |
 | **Local GPU arbiter** | Decides which local model requests may run, so several at once cannot over-fill one graphics card |
+
+**A connected server is not yet usable in chat.** Built-in agents admit built-in skills only, so a server's tools reach
+chat after you allow the server — for one chat, this project or all projects — from a chip under a reply,
+**AtlasMind: Manage Chat Tool Access**, or the MCP Servers panel. The MCP Servers tree shows each server's chat
+access (`chat: off`, `chat: this project`, …). Allowing a server changes who may *see* its tools, not what
+they may do: every call still goes through approval, tool pins and the taint gate.
 
 **MCP tools are pinned.** A connect decides every tool a server offers against a published rule table in
 `src/mcp/mcpToolPins.ts`. A server seen for the first time is trusted on first use, and that trust is
@@ -370,6 +401,11 @@ dependent subtasks, and a tainted turn is not delegated to an ACP agent's own to
 `atlasmind.security.untrustedEscalationScope`. Shared types: `ProvenanceClass`, `ProvenanceSource`,
 `TurnProvenance`, `UntrustedEscalationScope`, `TaintDecision`, `TaintEscalation` and `ToolApprovalGateMeta`;
 `ToolApprovalDecision` gains `acknowledge-source`.
+Since 0.517.0 `ToolApprovalDecision` also has `allow-category` ("Allow all … for this task"), and
+`SessionApprovalMode` is the four-level ladder `ask` · `accept-edits` · `auto` · `bypass`, declared with
+what each lets through, and what no level waives, in `approvalModes.ts`. Every built-in skill is
+classified by name in `toolPolicy.classifyBuiltinToolInvocation`; the name-based fallback serves only
+tools AtlasMind does not ship.
 Since 0.501.0 the gate answers with `ToolApprovalGateResult`, which may carry a `sandboxSession` the call must be
 bound to and a `ToolApprovalAudit`, recorded on `ToolExecutionArtifact.approval`.
 
@@ -865,7 +901,7 @@ states the question its target answers, because a bare page name is a link someb
 whether they wanted it. A pull request row leads with its check rollup for the same reason: the fact that
 decides whether a branch can merge belongs above the ones a reader can rarely act on.
 
-The Pipeline page presents four views — Activity, Canvas, Tests, Rules — named for what a person is doing.
+The Pipeline page presents four views — Activity, Canvas, Tests, Runners & rules — named for what a person is doing, each tile carrying a static line saying what you do there and a visible sentence under the bar explaining its chips.
 The canvas carries three switchable overlays rather than spawning sibling views: status painted from the
 same runs Activity reads, routing stated per kind of check, and the delivery stages a commit travels
 through after the gate. It edits nothing; the delivery stages are read-only because promotion has its own
@@ -878,7 +914,7 @@ The page is arranged for the person who finished setting it up, not the person s
 once anything has run and opens with the latest classified failure and a one-click handoff to a chat
 session (log fenced as untrusted content), the setup journey folds to one line when its durable steps are
 done, and routing rules are editable through a guided flow obeying the same rules as the decision engine.
-While setup is genuinely unfinished the borrowed-machine card leads the Rules view with its detail open,
+Runners & rules is four numbered sections — what can run a check, where each kind goes, where opted-in workflows run this month, how much of this computer CI may use — with the routing grid, dry run and fine-tuned limits behind *Show advanced*. While setup is genuinely unfinished the borrowed-machine card leads its first section with its detail open,
 because that is where the guided journey's "prepare this computer" step lands. Tests reads verdicts and
 Rules decides routing, and neither is a dead end: a declared policy row opens that policy's own card on
 the Testing page, expanded, since this page can say a policy is unevidenced while only that card can say
@@ -1037,6 +1073,20 @@ checked out at the approved SHA. Pipeline, Pull Requests, Settings → Testing a
 resolve `patch`/`review` through one host allowlist. Codex, Claude, another proprietary agent interface and
 a human therefore share one identity-and-SHA boundary. The job still has outbound network access for
 GitHub and dependency installation; Docker is defence in depth, not permission to skip reviewing the diff.
+`reviewedPrLocalCiState.ts` reads where that route stands in the open folder — contract absent, disabled,
+invalid or enabled; committed; on the trusted branch; files matching this build's generator — and the
+dashboard carries it beside the trusted-branch runner, so the card and the Rules executor row offer the one
+step that would otherwise fail first and a wrong repository reads as a wrong repository. `requiredCheckGap.ts`
+judges each open pull request against the checks its base branch requires, read from branch protection and
+rulesets, so a required check nobody posted — which GitHub's rollup never lists — is named on the row with
+the run that posts it, and a base branch GitHub would not answer for reads as not read rather than clear.
+`localCiFailureHints.ts` reads the last lines a runner container printed against a declared rule table when
+it exits non-zero — TLS interception, a full disk, a missing image, a rejected token, a duplicate name — so the
+runner card names the cause and opens the guide or the image setting instead of showing a stack trace; it
+never suggests disabling certificate checks. `pipelineAttention.ts` ranks the Needs-you card from those
+derived states by a published table, one lead and the rest counted, absent when nothing needs a person; the
+reviewed-PR card's "Check out the trusted branch" is a confirmed `git checkout` of the branch the committed
+contract names, refused while the working tree is dirty. Both local CI routes write to one output channel (`localCiOutputChannel.ts`), so a dispatch and the container it led to read as one story.
 
 **A run outlives the editor, and the next session adopts it.** Closing VS Code leaves the container
 executing its job, which is kept on purpose: GitHub is waiting on real work, and killing it because a window
@@ -1763,9 +1813,11 @@ never accepted.
 
 | Path | What's in it |
 |---|---|
-| `src/core/` | Orchestration, routing, planning, safety, cost, project services, pure game-engine identity/divergence/build-log interpretation (`gameEngineIdentity.ts`, `gameEngineDivergence.ts`, `gameBuildLog.ts`), the declared game profile (`gameProfile.ts`), and CI inspection, trusted-workflow generation, the route model, routing policy, build ledger, act adapter and local CI setup guidance (`ciManager.ts`, `trustedLocalCiStarter.ts`, `ciRoutes.ts`, `ciRoutingPolicy.ts`, `ciCreditMeter.ts`, `ciBuildLedger.ts`, `ciActRoute.ts`, `nodeVersionDetection.ts`, `localCiSetupPlan.ts`, `localCiInstaller.ts`, `localCiInspectionMemory.ts`), the guarded local CI executor (`localCiRunner.ts`), who may start a local-CI job — the repository owner, or the one account an organisation-owned repository pins by id (`localCiActorGuard.ts`), the confirmed-write echo that shows an issue or pull-request write before the re-read lands (`trackerWriteOutcome.ts`), the live security advisory feed and the per-turn context breakdown and the producer-portal hosting guide (`advisoryFeed.ts`, `contextBudget.ts`, `producerPortalPlan.ts`), the defect register — what is broken, graded by a published table rather than asked for (`defectRegister.ts`), the approval register — who agreed, to which version, and what goes stale when it changes (`changeApprovals.ts`), the test-case register — the manual half of testing, its owners and the assets it needs (`testCaseRegister.ts`), the ambient event bus — what may wake AtlasMind up, how far it may go, and why it stayed quiet (`ambientTriggers.ts`), the six cross-cutting utility decisions with their date-pinned vendor facts (`utilityPacks.ts`), the retrievable codebase index and its per-developer store (`codebaseIndex.ts`, `codebaseIndexStore.ts`), the portal host declaration and its audience, and the one-press publish plan (`portalHosting.ts`, `portalPublishPlan.ts`), golden cases for an agent and the gate on an unattended rewrite (`agentEvalHarness.ts`), what each person has been asked to do against the capacity they declared, and declared absence read out of an exported calendar (`teamWorkload.ts`, `rotaImport.ts`), baselines you can name so "what changed" can be asked about a moment you chose (`baselineRegister.ts`), the project in your own words and the grounding rule for anything read out of it (`projectBrief.ts`), the chain from that brief to board, roadmap, plans and soul, planned from the files (`projectBriefChain.ts`), brand presets applied to many surfaces by alias and extracted from a stylesheet with a citation (`brandPresets.ts`), the roadmap dependency graph with its on-disk overlay, the chain the finish rests on and the plan against time (`roadmapGraph.ts`, `roadmapGraphStore.ts`, `roadmapCriticalPath.ts`, `roadmapTimeline.ts`, `roadmapBoard.ts`), whether the configured team can work and how much of it is used (`agentCapacity.ts`), and the git trailers that link a commit to the work it was for (`commitTrailers.ts`), and the evidence-triggered MCP capability offer (`capabilityOffer.ts`), the declared table saying where each release gate’s evidence lives and how gates rank by urgency (`releaseGateNavigation.ts`), roadmap ingestion from markdown, issues, Projects and spreadsheets with re-runnable reconciliation (`roadmapImport.ts`), the register-to-work hand-off that turns a gap, a debt entry or a risk finding into planned work (`registerHandoff.ts`), and how the project numbers its software across branches — the semver primitives plus the declared scheme, source and branch-to-channel map (`semver.ts`, `versioningPolicy.ts`), how a Windows `bin` shim is resolved to something spawnable without a shell — the module that makes model-generated command arguments unable to become commands (`windowsShimBypass.ts`), and how parallel steps are kept from writing over each other — where each one runs, the git plumbing, getting the work back and the run that ties the three together (`worktreeIsolation.ts`, `worktreeManager.ts`, `worktreeMerge.ts`, `worktreeRun.ts`) |
+| `src/core/` | Buzz persona teams — the persona file, the suggestion rule table, the per-turn member scope and the runtime manifest (`buzzPersonaProfiles.ts`, `buzzAgentRecommendations.ts`, `personaScope.ts`, `buzzPersonaManifest.ts`), the signed check that proves which Buzz identity runs a persona and where each stands on this machine (`buzzPersonaVerification.ts`, `buzzPersonaDeployments.ts`); Orchestration, routing, planning, safety, cost, project services, pure game-engine identity/divergence/build-log interpretation (`gameEngineIdentity.ts`, `gameEngineDivergence.ts`, `gameBuildLog.ts`), the declared game profile (`gameProfile.ts`), and CI inspection, trusted-workflow generation, the route model, routing policy, build ledger, act adapter and local CI setup guidance (`ciManager.ts`, `trustedLocalCiStarter.ts`, `ciRoutes.ts`, `ciRoutingPolicy.ts`, `ciCreditMeter.ts`, `ciBuildLedger.ts`, `ciActRoute.ts`, `nodeVersionDetection.ts`, `localCiSetupPlan.ts`, `localCiInstaller.ts`, `localCiInspectionMemory.ts`), the guarded local CI executor (`localCiRunner.ts`), the machine-wide CI gate queue, the runner version pin check and the verified TLS-inspection root (`ciGateQueue.ts`, `runnerVersionPin.ts`, `localCiTrustAnchor.ts`), where the reviewed-PR route stands in the open folder, read from files and git (`reviewedPrLocalCiState.ts`), each open pull request judged against the checks its base branch requires (`requiredCheckGap.ts`), why a runner container died, from a declared rule table over its redacted output (`localCiFailureHints.ts`), what on the Pipeline page needs a person, ranked (`pipelineAttention.ts`), who may start a local-CI job — the repository owner, or the one account an organisation-owned repository pins by id (`localCiActorGuard.ts`), the confirmed-write echo that shows an issue or pull-request write before the re-read lands (`trackerWriteOutcome.ts`), the live security advisory feed and the per-turn context breakdown and the producer-portal hosting guide (`advisoryFeed.ts`, `contextBudget.ts`, `producerPortalPlan.ts`), the defect register — what is broken, graded by a published table rather than asked for (`defectRegister.ts`), the approval register — who agreed, to which version, and what goes stale when it changes (`changeApprovals.ts`), the test-case register — the manual half of testing, its owners and the assets it needs (`testCaseRegister.ts`), the ambient event bus — what may wake AtlasMind up, how far it may go, and why it stayed quiet (`ambientTriggers.ts`), the six cross-cutting utility decisions with their date-pinned vendor facts (`utilityPacks.ts`), the retrievable codebase index and its per-developer store (`codebaseIndex.ts`, `codebaseIndexStore.ts`), the portal host declaration and its audience, and the one-press publish plan (`portalHosting.ts`, `portalPublishPlan.ts`), golden cases for an agent and the gate on an unattended rewrite (`agentEvalHarness.ts`), what each person has been asked to do against the capacity they declared, and declared absence read out of an exported calendar (`teamWorkload.ts`, `rotaImport.ts`), baselines you can name so "what changed" can be asked about a moment you chose (`baselineRegister.ts`), the project in your own words and the grounding rule for anything read out of it (`projectBrief.ts`), the chain from that brief to board, roadmap, plans and soul, planned from the files (`projectBriefChain.ts`), handing a subtask to an ACP agent with AtlasMind keeping the rollback point and its own record of what changed (`acpDelegation.ts`), which human authorised a Buzz agent (verified NIP-OA) and which Buzz identities AtlasMind no longer trusts (`buzzOwnerAttestation.ts`, `buzzRevocation.ts`), brand presets applied to many surfaces by alias and extracted from a stylesheet with a citation (`brandPresets.ts`), the roadmap dependency graph with its on-disk overlay, the chain the finish rests on and the plan against time (`roadmapGraph.ts`, `roadmapGraphStore.ts`, `roadmapCriticalPath.ts`, `roadmapTimeline.ts`, `roadmapBoard.ts`), whether the configured team can work and how much of it is used (`agentCapacity.ts`), and the git trailers that link a commit to the work it was for (`commitTrailers.ts`), and the evidence-triggered MCP capability offer (`capabilityOffer.ts`), the declared table saying where each release gate’s evidence lives and how gates rank by urgency (`releaseGateNavigation.ts`), roadmap ingestion from markdown, issues, Projects and spreadsheets with re-runnable reconciliation (`roadmapImport.ts`), the register-to-work hand-off that turns a gap, a debt entry or a risk finding into planned work (`registerHandoff.ts`), and how the project numbers its software across branches — the semver primitives plus the declared scheme, source and branch-to-channel map (`semver.ts`, `versioningPolicy.ts`), how a Windows `bin` shim is resolved to something spawnable without a shell — the module that makes model-generated command arguments unable to become commands (`windowsShimBypass.ts`), and how parallel steps are kept from writing over each other — where each one runs, the git plumbing, getting the work back and the run that ties the three together (`worktreeIsolation.ts`, `worktreeManager.ts`, `worktreeMerge.ts`, `worktreeRun.ts`) |
 | `src/core/releaseMatrix.ts` | Pure schema, bounded mutations, roadmap relationship keys, and coverage/readiness metrics for the planned Editions matrix |
 | `src/core/releaseMatrixImport.ts` | Pure bounded design-document ranking/parsing, roadmap and Issue matching, and preservation-first reviewed merge for Editions |
+| `src/core/toolGrants.ts` | Chat tool grants: the key and scope model, the store, the installed-but-inactive listing and the published term table behind the enable chips |
+| `src/views/toolGrantActions.ts` | Resolving a grant key against the live registries, the scope confirmation, revoke, and the Manage Chat Tool Access command |
 | `src/core/capabilitySearch.ts` | What chat does when no installed tool fits: asks only the Agent Finders you switched on, with a short redacted query, and offers what comes back for you to review and install |
 | `src/core/contextProvenance.ts` | What a task has read, and which writes and network calls need a fresh approval after it — the tables, the shared REPORTED CONTENT fence, and the release valve's rules |
 | `src/core/egressDestinationPolicy.ts` | Where a fetch a model asked for may go — the URL rules and the private and reserved address ranges, judged by value |
@@ -1780,14 +1832,14 @@ never accepted.
 | `src/core/sandboxDependencies.ts` | The dependency volume a sandboxed command loads installed packages from: lockfile detection by named rule, the content-addressed key, readiness from a record and a labelled volume that agree, and the one network-on preparation planned in full before it runs |
 | `src/core/quarantinedReader.ts` | How a long third-party result is read by a model with no tools, what its extract must look like to be believed, and how the raw text is released only after you approve |
 | `src/runtime/` | The built-in agents and how the runtime is composed |
-| `src/providers/` | Provider adapters, catalogues, health, local model discovery, `modelRole.ts` (what a model is *for*), the local-GPU support layer that measures VRAM and reads what each runtime has loaded, and Unsloth Studio's management API (`unslothStudio.ts`) |
+| `src/providers/` | Provider adapters (including the ACP bridge's launch-path checks, `acpAgentEnvironment.ts`), catalogues, health, local model discovery, `modelRole.ts` (what a model is *for*), the local-GPU support layer that measures VRAM and reads what each runtime has loaded, and Unsloth Studio's management API (`unslothStudio.ts`) |
 | `src/skills/` | Built-in tools and skill handlers |
 | `src/memory/` | Memory retrieval, scanning, redaction, persistence |
 | `src/chat/` | The chat participant and interaction protocol |
-| `src/views/` | Settings, dashboards, editors and sidebar surfaces, the Check Execution Sandbox report (`sandboxCheckCommand.ts`), the Prepare / Remove Sandbox Dependencies commands (`sandboxDependenciesCommand.ts`) and the Connect Unsloth Studio / Manage Unsloth Models commands (`unslothModelCommands.ts`) |
+| `src/views/` | Settings, dashboards, editors and sidebar surfaces, the Buzz revoke/restore commands (`buzzRevocationCommands.ts`), the Buzz persona recommend/prepare/verify commands (`buzzPersonaCommands.ts`, shown on the Director page's *Buzz agents* card), the Check Execution Sandbox report (`sandboxCheckCommand.ts`), the Prepare / Remove Sandbox Dependencies commands (`sandboxDependenciesCommand.ts`) and the Connect Unsloth Studio / Manage Unsloth Models commands (`unslothModelCommands.ts`) |
 | `src/mcp/` and `src/ard/` | MCP connectivity and resource discovery, including tool pinning and the tool-description scan (`mcpToolPins.ts`) |
 | `src/voice/` and `src/remote/` | Voice backends and remote control |
-| `src/cli/` | The command-line tool and the agent endpoint |
+| `src/cli/` | The command-line tool and the agent endpoint, including the subscription agents a Buzz persona's manifest names (`manifestModelAccess.ts`), and the CI gate queue step bundled as `media/bin/atlasmind-ci-gate.mjs` (`ciGateQueue.ts`) |
 | `src/acp/` | Agent-side sessions and permission brokering |
 | `tests/` | Unit, integration, webview, security and regression coverage |
 
@@ -1801,6 +1853,9 @@ The Project Dashboard renders static controls first, then hydrates user-authored
 not presentation conventions: the webview never treats a dynamic dotted path as an object write.
 
 ## Roadmap reconciliation boundary
+
+Roadmap synchronization is implemented by `src/core/roadmapSync.ts`. The dashboard reads the explicit manifest, previews changes derived from durable item IDs and the last synchronized state, and rechecks the inputs before applying them. The graph continues to own layout. GitHub issue status uses the existing workflow write policy. See the repository roadmap sync guide for the manifest format.
+
 
 The automatic secondary-roadmap scan belongs to the repository that is open, not every directory below
 it. Known agent worktrees, the complete AtlasMind SSOT, common SSOT backups, and test fixtures are
@@ -1826,6 +1881,8 @@ remains broad because selecting its source supplies the intent automatic discove
 ## Operational evidence discovery
 
 Project Dashboard outcome evidence reads the complete level-two Vision and References sections of Project Soul, retaining nested subheadings and handling LF/CRLF. Testing discovery scans across workspaces up to a 10,000-file safety bound, excludes nested repositories and agent worktrees, and states when results are partial. The 600-case display limit does not cap the policy-evidence scan. Regression coverage is in `tests/views/operationsEvidence.test.ts`; score weights remain unchanged.
+
+Ownership evidence uses one CODEOWNERS reader for the score, branch review routing, and Director seeding, checking .github, root, then docs in [GitHub precedence order](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners#codeowners-file-location). Regression checks cover all locations, precedence, empty files, and absent workspaces.
 
 ### Delivered roadmap layout and saved baseline endpoints (0.506.0)
 

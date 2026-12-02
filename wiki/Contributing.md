@@ -1,5 +1,22 @@
 # Contributing
 
+The v0.528.2 dependency review moves the ACP SDK to 2.12.0 (still stable protocol v1 through the
+app API; run the ACP agent tests when touching it), ws to 8.23.1, and the Node types, ESLint,
+Vitest coverage, vsce, fast-check and jsdom tooling together, with Vitest aligned to its coverage
+plugin at 5.1.2. Reviewed versions are listed in
+[development guidance](https://github.com/JoelBondoux/AtlasMind/blob/develop/docs/development.md#reviewed-dependency-updates).
+
+The v0.516.7 follow-up uses ESLint 10.14.0 after reviewing the new dependency PR #276.
+Historical secret-scan exceptions pin individual reviewed findings; see [Security](Security.md).
+
+The v0.516.6 dependency review updates database/WebSocket drivers, MCP/ACP SDKs and build tooling
+together. ACP SDK 2.2.0 still uses stable protocol v1 through the app API; run the ACP agent
+tests when changing it, including the JSON-transport permission and cancellation regression.
+The reviewed versions and Actions pins are listed in
+[development guidance](https://github.com/JoelBondoux/AtlasMind/blob/develop/docs/development.md#reviewed-dependency-updates).
+Dependabot should request only repository labels that already exist. Delivery policy remains in
+[the repository workflow](https://github.com/JoelBondoux/AtlasMind/blob/develop/docs/github-workflow.md).
+
 ACP agent commands and runtime pins belong in local User settings; repository settings do not
 override them. Include completion-only reply checks when testing an adapter, because session
 creation can succeed with an expired login or unsupported model. See [Model Routing](Model-Routing.md).
@@ -13,7 +30,7 @@ This page covers getting set up, the conventions, and how to add the things peop
 
 ## Getting set up
 
-You'll need **Node.js 22+**, **npm 9+**, **VS Code 1.96+** and **git**. CI builds on Node 24, which is
+You'll need **Node.js 22+**, **npm 9+**, **VS Code 1.120+** and **git**. CI builds on Node 24, which is
 what AtlasMind is developed against; the floor moved off 18 because the dev toolchain did — `jsdom` and
 Stryker both require 22 or newer now.
 
@@ -36,7 +53,7 @@ extensions because VS Code 1.137.0 with Copilot Chat 0.65.0 has an open exit-cod
 
 ```bash
 npm run watch        # Watch mode — what you want during development
-npm run compile      # Full build: desktop, web type-check, and web bundle
+npm run compile      # Full build: desktop, web type-check, web bundle, and the committed media/ bundles (highlighter, CI gate queue step)
 npm test             # All tests
 npm run lint         # ESLint
 npm run typecheck:tests # Type-check the tests (the build config only covers src/)
@@ -185,11 +202,13 @@ dismiss the gate. CI is the reviewer instead.
 
 ### Releasing
 
-Use the **Release — promote develop to main** workflow. Once that PR merges, run `npm run tag:release` —
-the tag push triggers the publish workflow, which does the actual publishing.
+Use the **Release — promote develop to main** workflow. Once that PR merges, run `npm run tag:release`.
+The tag does not publish by itself: the next scheduled publish window (10:30 or 22:00 UK) runs the
+release gate and publishes the release only if every check passes. See
+[releasing](https://github.com/JoelBondoux/AtlasMind/blob/main/docs/releasing.md).
 
-`publish:release` publishes only; it does **not** tag. The two were chained until v0.184.0, and that
-chain made CI publish twice.
+`publish:release` runs the gate and publishes only if it passes; it does **not** tag. There is no
+way to publish around the gate.
 
 CI authenticates to the Marketplace through Microsoft Entra ID rather than a token, so there's no
 Marketplace secret in the repository. **Marketplace — verify publishing identity** checks that credential

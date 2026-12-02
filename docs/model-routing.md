@@ -13,6 +13,41 @@ runtime or copies desktop credentials automatically. Sign in through the standal
 flow (`claude auth login --claudeai` for Claude); a working Claude Windows app can have a separate
 sign-in from the CLI used by ACP.
 
+Codex Desktop installs its binary under a hash-named folder and moves to a new one when it updates,
+so prefer the stable `…\Programs\OpenAI\Codex\bin\codex.exe` over a versioned path. A `CODEX_PATH`
+naming a file that does not exist is reported as a settings problem before anything starts, never
+as "not signed in". codex-acp 1.1.7 drops backslashes from `CODEX_PATH`, so on Windows AtlasMind
+passes the same path with forward slashes and says so in the launch log
+(`src/providers/acpAgentEnvironment.ts`).
+
+**Every ACP session runs in a mode that asks before it acts.** codex-acp starts each session in
+`agent` mode, which edits files and runs commands without sending `session/request_permission`;
+verified on 2026-10-27, it wrote a file during a turn AtlasMind treated as completion-only. Before
+any prompt, AtlasMind sets the agent's verified asking mode (`ACP_ASKING_MODES`: `read-only` for
+codex-acp, `default` for claude-agent-acp), confirms the agent reports it, re-checks before each
+turn on a reused session, and cancels a turn the moment the agent announces another mode. An
+agent whose asking mode is unverified is refused delegated execution and runs as a completion
+source with a one-time warning.
+
+**A requested model is honoured after the probe cache expires.** `acp/<agent>@<model>` resolves
+against the probe and, failing that, against the session's own options; a model the session does
+not offer is reported. A model the agent refuses for the signed-in plan (codex-acp:
+`The '<model>' model is not supported when using Codex with a ChatGPT account`, after about a
+minute of its own retries) is remembered for the session: the next turn bound for it is refused at
+once, and discovery stops offering it, including the bare id when it is the agent's default.
+
+Codex sends startup warnings (for example "Skill descriptions were shortened") as message text with
+no `messageId`. For agents verified to identify every message chunk, such text is kept out of the
+answer and written to the output channel instead; an answer is never left empty by this rule.
+
+`ProviderAdapter.runDelegatedTurn` is an optional capability for providers whose models declare
+`delegatedToolExecution`. It hands a whole turn to the agent and returns its response with the agent's
+folded tool calls and last plan (`DelegatedTurnResult`); it takes an observer (`onToolCall`, `onPlan`,
+`beforeApprove`) and a working directory. The ACP adapter implements it with a fresh single-use
+session that is never coalesced with a retry, and refuses outright without delegated authority rather
+than answering in prose. A permission request is read together with what that call already announced,
+because codex-acp sends only the call id and kind when it asks.
+
 Discovery retains the conservative base row before a probe, but excludes an agent after its own
 probe fails. Provider health still means at least one configured agent can open a session, not that
 every model can answer. Unknown agent ids are refused. For the observed codex-acp 1.1.7 failure,
@@ -141,7 +176,7 @@ Examples:
 - Screenshot or image tasks require `vision`.
 - Turns with one or more selected AtlasMind tool schemas require `function_calling`; a task-scoped agent can remain a normal text turn when no capability is relevant.
 - Terse command-style MCP actions now prefer a real local function-calling model first when the local provider exposes one, which keeps simple tool turns off billed providers whenever a suitable local model is available.
-- When no healthy model satisfies those implicit tool requirements, AtlasMind retries the turn without tool use before it allows the built-in `local/echo-1` fallback, so text-only providers can still answer normal chat requests.
+- When no healthy model satisfies those implicit tool requirements, AtlasMind retries the turn without tool use, so text-only providers can still answer normal chat requests. If that finds nothing either, the turn is refused with the reason (see [When nothing can be routed](#when-nothing-can-be-routed)); the built-in `local/echo-1` placeholder never answers it.
 - Code-heavy tasks prefer models with `code` support even when `code` is not a hard requirement.
 - Freeform chat requests that mention supported workspace image paths are upgraded to vision requests, and the `/vision` chat command can explicitly attach selected workspace images to compatible provider adapters.
 - Important thread-based follow-up prompts such as "based on the chat thread" or other high-stakes carry-forward requests are profiled more aggressively so AtlasMind can escalate away from weak local models on later turns.
@@ -216,6 +251,19 @@ Only `low`/`medium`/`high` are used because they are the only values every decla
 **Cost and budget.** The pre-flight daily-limit estimate adds the level's `projectedThinkingTokens` (1,024 / 8,192 / 24,576 — Gemini 2.5's published budgets, the only vendor that publishes numbers). When a per-task cap (`maxCostUsd` or an agent's `costLimitUsd`) cannot afford the requested level's projection, the level steps **down** under `budget-cap-step-down`; if even minimal does not fit, minimal is kept and the existing cap stops the loop. A directive raises `max_tokens` to at least the projected thinking plus 2,400 tokens of reply, bounded by the context window. Gemini's OpenAI-compatible layer omits thinking from `completion_tokens`, so its billed output is read as the larger of that and `total_tokens − prompt_tokens`.
 
 **Failover.** The directive is planned per model call, so a failover to a model with no declared control sends nothing rather than inheriting the previous model's parameter.
+
+## Non-conversational model exclusions
+
+`modelRole.ts` excludes transcription IDs carrying `transcribe` or `transcription` name segments,
+and the exact dedicated `copilot-dictation-cleanup-nano` model. It does not exclude the whole
+Voxtral family: conversational audio models remain eligible. The router checks role as well as
+the `chat` capability, so stale discovery metadata cannot re-admit a non-chat model. An agent pin
+narrows the eligible candidates and never bypasses a routing rejection.
+
+If an editing model reports that its write tools are unavailable, the orchestrator tries another
+eligible tool-capable model. A model that keeps proposing an edit without applying it can also
+escalate, within the existing attempt limits and only before side effects. Invalid-model errors
+are identified as model-ID rejection rather than presumed endpoint unavailability.
 
 ## Selection Algorithm
 
@@ -308,7 +356,18 @@ Notes:
 - If there are no candidates under the current budget or speed gates, AtlasMind first retries with fully permissive routing gates.
 - For terse command-style tool requests, AtlasMind also tries the local provider first when it has a real function-calling model available, then falls back to normal cross-provider scoring if local cannot satisfy the request.
 - If tools were only implicitly available and still no real provider matches, AtlasMind retries the turn in text-only mode.
-- Only after those retries fail does the router fall back to `local/echo-1`.
+- If those retries fail too, the chat turn is refused and nothing is sent.
+
+#### When nothing can be routed
+
+A chat turn whose selection comes back empty says why instead of running. `ModelRouter.describeRoutingAvailability()` checks the same things candidate selection does (provider switched on, provider healthy, model switched on, a chat model, not deprecated, not cooling down after a failure), but not the per-turn budget, speed, capability and pin gates. `describeNoRoutableModel` then builds the reply:
+
+- **Nothing available at all**: which providers are switched off, which are on but have every chat model switched off, which are on but list no chat models, how many models are paused after a recent failure, and how many providers are not set up or not responding. For example: *"No model is available to route this turn to, so nothing was sent. 7 of 24 providers are switched off (ACP Agents (subscription), Anthropic, …); Google, DeepSeek, Local Model are on but have every chat model switched off; 14 providers are not set up or not responding."* If something is switched off, the advice is to switch it back on in the Models view. If nothing was ever set up (a fresh install), the advice is to set up a provider or start a local runtime.
+- **Models available, but this turn excluded them**: says so, and names the turn's own requirements (budget or speed setting, a required capability, or the agent's pinned models) as the cause. The two cases need opposite fixes.
+
+**The echo placeholder never answers a chat turn.** `router.selectModel` never comes back empty: with nothing routable it substitutes `local/echo-1`, and `LocalEchoAdapter` answers that placeholder (or any model when no local endpoint is configured) by repeating the last user message. Until 0.509.2 such a turn "succeeded", and the operator saw AtlasMind's own continuation prompt shown as an answer from `local/echo-1`. The Orchestrator now asks the adapter first: `LocalEchoAdapter.echoesInsteadOfAnswering(modelId)` is derived from the same endpoint resolution `complete()` uses, and a selection it says yes to is treated as no model at all. Other adapters, including test doubles registered under `local`, are taken at their word. The one-shot maintenance helpers already discarded an echo as "no usable model"; this applies the same rule to chat.
+
+The Models view's provider summary says the same thing for a single provider. When every model on an enabled provider is switched off it reads **Not routable** rather than "Mixed state", because "some child models are disabled" understated a provider the router could not use at all.
 
 When a tool round returns only failures, denials, validation errors, or no-op responses, AtlasMind now treats those tool results as authoritative and surfaces the failed tool summary instead of accepting a contradictory success narration from the model.
 
@@ -358,7 +417,7 @@ current budget/speed settings and inferred task profile.
 | Perplexity | `perplexity` | Static model catalog via adapter config because the upstream chat endpoint does not expose a standard `/models` inventory | Seeded with Sonar and refreshed from the adapter's static catalog |
 | Hugging Face Inference | `huggingface` | Runtime discovery via the Hugging Face router OpenAI-compatible `/models` endpoint | Seeded with one fallback router model until refresh completes |
 | NVIDIA NIM | `nvidia` | Runtime discovery via NVIDIA's OpenAI-compatible `/models` endpoint, enriched by a provider-scoped Nemotron catalog | Seeded with Nemotron Super 49B, Nemotron Nano, and a Llama 3.1 70B fallback until refresh completes |
-| Local LLM | `local` | Static fallback adapter or runtime discovery via a configured local OpenAI-compatible `/models` endpoint (Ollama, LM Studio, Unsloth Studio, or any other) | Falls back to `local/echo-1` until a local endpoint is configured, and remains health-checkable via the built-in echo fallback. Unsloth endpoints get the server-side-tools-off guard and route only loaded models |
+| Local LLM | `local` | Static fallback adapter or runtime discovery via a configured local OpenAI-compatible `/models` endpoint (Ollama, LM Studio, Unsloth Studio, or any other) | Lists the `local/echo-1` placeholder until a local endpoint is configured, and remains health-checkable via the built-in echo fallback. The placeholder never answers a chat turn: a turn routed to it is refused with the reason (see [When nothing can be routed](#when-nothing-can-be-routed)). Unsloth endpoints get the server-side-tools-off guard and route only loaded models |
 | VS Code Copilot | `copilot` | Runtime discovery from VS Code Language Model API | Seeded with `copilot/default`; live discovery is deferred until the user explicitly activates Copilot so AtlasMind does not trigger a permission prompt during startup |
 
 The provider table above describes **where Atlas gets the live catalog**, not an exhaustive static list of models. For API-backed providers, the visible catalog is refreshed at startup and when the user clicks **Refresh Model Metadata** in the Model Providers panel.
@@ -378,6 +437,15 @@ When a routed model fails during execution, AtlasMind marks that model as failed
 ## ACP agents
 
 The `acp` provider drives a coding agent over the [Agent Client Protocol](https://agentclientprotocol.com) — JSON-RPC 2.0 over a subprocess's stdio — so a subscription or eligible product license you already pay for becomes capacity the router can select. Four things about it are easy to get wrong, and each one was got wrong at some point before v0.209.0.
+
+### Inside a Buzz persona process
+
+The process Buzz launches for a persona (`atlasmind-acp --buzz-persona-manifest`) has no settings to read
+`atlasmind.acp.agents` from, so the manifest carries them (`src/cli/manifestModelAccess.ts`). It builds the
+same `AcpAdapter` with no permission policy, so those agents complete text and never run their own tools.
+On the first prompt it registers what they report through the shared `inferModelMetadata`, so routing
+there matches routing in the editor. A discovery that times out keeps the seeded `acp/claude` entry and
+logs why.
 
 ### Launch commands come from the registry, transcribed by hand
 

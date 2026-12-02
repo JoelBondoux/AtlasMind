@@ -340,12 +340,18 @@ export interface ToolApprovalState {
 
   /**
    * When true, all tool calls bypass approval for the entire session.
-   * Cleared when the user toggles it off or the extension restarts.
+   * Cleared when the user toggles it off or the extension restarts (a session
+   * then starts at `atlasmind.approvals.startupMode`).
    */
   autopilot: boolean;
 }
 
-export type SessionApprovalMode = 'ask' | 'auto' | 'bypass';
+/**
+ * The approval level for this session, most careful first; each lets through
+ * everything the one before it does. `bypass` is the same state as Autopilot.
+ * The ladder, and what no level waives, is declared in `core/approvalModes.ts`.
+ */
+export type SessionApprovalMode = 'ask' | 'accept-edits' | 'auto' | 'bypass';
 
 /** Host-owned evidence for a single prompt waiver; never execution instructions. */
 export interface ApprovalReviewInput {
@@ -398,8 +404,13 @@ export interface ToolInvocationPolicy {
  * task, I have seen where the content came from". It is only ever offered on
  * such a request, and the manager refuses it on a request that did not list it
  * — an ordinary approval card cannot be answered with it.
+ *
+ * `allow-category` answers "yes, and stop asking about this *kind* of action for
+ * the rest of this task" — the narrower sibling of `bypass-task`. It never
+ * reaches past the non-bypassable ceiling, and it was granted before any taint,
+ * so it cannot answer a fresh approval either.
  */
-export type ToolApprovalDecision = 'allow-once' | 'bypass-task' | 'autopilot' | 'acknowledge-source' | 'deny';
+export type ToolApprovalDecision = 'allow-once' | 'allow-category' | 'bypass-task' | 'autopilot' | 'acknowledge-source' | 'deny';
 
 /**
  * Where a piece of prompt content came from.
@@ -595,6 +606,34 @@ export type AgentAutoUpdateCadence = 'never' | 'every-use' | 'daily' | 'weekly' 
  * `allowlist` when ids are present, otherwise `task-scoped`.
  */
 export type AgentSkillPolicy = 'task-scoped' | 'allowlist' | 'all';
+
+/**
+ * How far a selected member's authority reaches inside a Buzz persona.
+ * `member` keeps the selected agent's own skills and never unions the skills
+ * of every member. `read-only` narrows every member to safe reads. `allowlist`
+ * intersects the member with these skill ids.
+ */
+export type PersonaSkillCeiling =
+  | { mode: 'member' }
+  | { mode: 'read-only' }
+  | { mode: 'allowlist'; skillIds: string[] };
+
+/**
+ * The host-owned limit on one persona turn (`Orchestrator.processTaskInScope`).
+ * It comes from the host, never from prompt context: selection, handoff and
+ * skills are narrowed to these members, and nothing outside them is selected,
+ * delegated to or synthesised.
+ */
+export interface PersonaScope {
+  personaId: string;
+  /** The only agents this turn may select or hand off to. */
+  allowedAgentIds: string[];
+  /** Chosen when no member matches the request; must be one of `allowedAgentIds`. */
+  preferredAgentId: string;
+  skillCeiling: PersonaSkillCeiling;
+  /** Set when the ACP host, not the model, publishes the final Buzz reply. */
+  hostDelivery?: 'buzz-acp';
+}
 
 export interface AgentDefinition {
   id: string;
@@ -4880,8 +4919,38 @@ export interface SubTaskExecutionArtifacts {
    * fire, not that the turn was checked and found complete.
    */
   stoppedAtAnnouncement?: boolean;
+  /** An editing request ended without a successful workspace file mutation after a bounded retry. */
+  stoppedWithoutChanges?: boolean;
   changedFiles: ChangedWorkspaceFile[];
   diffPreview?: string;
+  /**
+   * The turn was handed to an ACP agent that acted with its own tools, and
+   * this is AtlasMind's record of it — see `src/core/acpDelegation.ts`.
+   */
+  delegation?: DelegatedExecutionRecord;
+}
+
+/**
+ * AtlasMind's record of a turn an ACP agent carried out with its own tools.
+ * `changedFiles` is read from the workspace (git) before and after, not from
+ * the agent's account; the agent's account is the cross-check.
+ */
+export interface DelegatedExecutionRecord {
+  /** The routed model, e.g. `acp/codex@gpt-5.6-terra`. */
+  model: string;
+  /** `git`: compared against the working tree. `unverified`: the agent's report only, with the reason. */
+  verification: 'git' | 'unverified';
+  verificationNote?: string;
+  changedFiles: ChangedWorkspaceFile[];
+  /** Changed, but named by no tool call the agent reported — a command, usually. */
+  unreportedChanges: string[];
+  /** Changed with no rollback point AtlasMind took first, so a rollback will not restore them. */
+  notCheckpointed: string[];
+  /** The checkpoint the approved edits were captured under (`CheckpointManager`). */
+  checkpointTaskId?: string;
+  toolCallCount: number;
+  /** The agent's own last published plan for the turn. */
+  plan?: Array<{ content: string; status: 'pending' | 'in_progress' | 'completed'; priority?: 'high' | 'medium' | 'low' }>;
 }
 
 export interface SubTaskResult {
@@ -5011,6 +5080,8 @@ export interface ProjectRunSubTaskArtifact {
    * third-party — unknown is not clear.
    */
   provenance?: TurnProvenance;
+  /** Present when the subtask was handed to an ACP agent; see `DelegatedExecutionRecord`. */
+  delegation?: DelegatedExecutionRecord;
 }
 
 export interface ProjectRunLogEntry {
@@ -5357,6 +5428,12 @@ export interface TaskResult {
    * part of this task. Offered to the user to review and install; never installed.
    */
   discoveredResources?: ArdDiscoveredResource[];
+  /**
+   * Installed tools this turn could have used but this agent may not, each with
+   * the grant that would admit it (`toolGrants.ts`). Offered as chips; nothing
+   * is granted until somebody presses one.
+   */
+  toolGrantSuggestions?: ToolGrantSuggestion[];
   artifacts?: Omit<SubTaskExecutionArtifacts, 'changedFiles' | 'diffPreview'>;
   /** Set when a provider was automatically paused mid-request (e.g. billing failure). */
   autoDisabledProvider?: {
@@ -5786,6 +5863,27 @@ export interface ArdDiscoveryEndpoint {
   insecure?: boolean;
   /** True for the finders shipped with the extension. */
   builtIn?: boolean;
+}
+
+/**
+ * An installed tool chat could use if somebody granted it — an MCP server's
+ * registered tools, a custom skill, or a skill somebody switched off. Built by
+ * `suggestToolGrants` from registered names only, so nothing here is model text.
+ */
+export interface ToolGrantSuggestion {
+  /** The grant key (`mcp-server:<id>` or `skill:<id>`) a chip applies. */
+  key: string;
+  kind: 'mcp-server' | 'skill';
+  /** The server's or skill's own name. */
+  label: string;
+  /** `named`: the request mentioned it. `matched`: a tool's name matched the request. */
+  reason: 'named' | 'matched';
+  /** How many tools the grant admits. */
+  toolCount: number;
+  /** Up to three of them, best match first. */
+  matchedTools: string[];
+  /** The skill was switched off in the Skills view; granting re-admits it for the chosen scope. */
+  switchedOff?: boolean;
 }
 
 /**

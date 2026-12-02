@@ -255,8 +255,6 @@ import {
   ROADMAP_IMPORT_SOURCES,
   assessAutomaticRoadmapItems,
   importRecordFor,
-  isWorkspaceRoadmapMarkdownPath,
-  parseAutomaticRoadmapItems,
   parseGithubIssueRoadmapItems,
   parseGithubProjectRoadmapItems,
   parseMarkdownRoadmapItems,
@@ -271,6 +269,7 @@ import {
 } from '../core/roadmapImport.js';
 import { resolveRelativePath } from '../utils/aiInstructionSync.js';
 import { syncRoadmapInstructions } from '../utils/testingProtocolSync.js';
+import { applyRoadmapSyncPlan, readRoadmapSyncPlan, type RoadmapIssueSync } from '../core/roadmapSync.js';
 import {
   buildReleasePlan,
   describeReleasePlan,
@@ -543,6 +542,21 @@ import { resolveWorkflowNodeVersion, type NodeVersionResolution } from '../core/
 import { buildTrustedLocalCiStarter } from '../core/trustedLocalCiStarter.js';
 import { lookUpLocalCiDispatcher } from '../core/localCiActorGuard.js';
 import {
+  REVIEWED_PR_LOCAL_CI_CONFIG_PATH,
+  REVIEWED_PR_LOCAL_CI_RUNNER_PATH,
+  REVIEWED_PR_LOCAL_CI_WORKFLOW_PATH,
+} from '../core/localCiRepositoryPatch.js';
+import { deriveReviewedPrLocalCiState, type ReviewedPrLocalCiState } from '../core/reviewedPrLocalCiState.js';
+import {
+  deriveRequiredCheckGaps,
+  parseRequiredCheckReading,
+  requiredCheckBranchesToRead,
+  type RequiredCheckGap,
+  type RequiredCheckReading,
+} from '../core/requiredCheckGap.js';
+import { derivePipelineAttention, type PipelineAttention } from '../core/pipelineAttention.js';
+import { getLocalCiOutputChannel } from './localCiOutputChannel.js';
+import {
   ACT_COMMAND,
   ACT_DOCS_URL,
   assessActFidelity,
@@ -800,6 +814,22 @@ import {
   type BuzzAgentBindingIssue,
 } from '../core/buzzAgentBindings.js';
 import { describeIdentity } from '../core/buzzDirectory.js';
+import {
+  isReviewOnlyAgent,
+  pendingRecommendations,
+  recommendBuzzPersonas,
+  type RecommendationDismissals,
+} from '../core/buzzAgentRecommendations.js';
+import { BUZZ_PERSONA_FILE, readBuzzPersonaDocument, validateBuzzPersonaProfiles } from '../core/buzzPersonaProfiles.js';
+import { buildBuzzPersonaManifest } from '../core/buzzPersonaManifest.js';
+import {
+  PERSONA_DEPLOYMENTS_KEY,
+  PERSONA_RECOMMENDATION_DISMISSALS_KEY,
+  describeBuzzPersonaCard,
+  readPersonaDeployments,
+  type BuzzPersonaCardView,
+} from '../core/buzzPersonaDeployments.js';
+import { readManifestModelAccess } from './buzzPersonaCommands.js';
 import { BUZZ_AGENT_KEY_SECRET, deriveBuzzPublicKey } from '../core/buzzSigner.js';
 import { mcpSkillId } from '../mcp/mcpServerRegistry.js';
 import { classifyToolInvocation } from '../core/toolPolicy.js';
@@ -940,6 +970,11 @@ const ALLOWED_DASHBOARD_COMMANDS = new Set([
   'atlasmind.bootstrapProject',
   'atlasmind.importProject',
   'atlasmind.importRota',
+  // Buzz persona teams, from the Buzz agents card on the Director page. Each opens its
+  // own QuickPick and confirmation; the card supplies no persona or argument.
+  'atlasmind.buzz.recommendPersonas',
+  'atlasmind.buzz.preparePersonaDeployment',
+  'atlasmind.buzz.verifyPersonaDeployment',
   'atlasmind.openMcpServers',
   'atlasmind.lens.setupDeclarations',
   'workbench.view.scm',
@@ -1156,6 +1191,8 @@ interface TestingFixResult {
 }
 
 type LocalCiSetupHelpId =
+  | 'tls-derived-image'
+  | 'runner-troubleshooting'
   | 'docker-windows'
   | 'docker-macos'
   | 'docker-linux'
@@ -1175,6 +1212,9 @@ type LocalCiSetupHelpId =
  * stale one.
  */
 const LOCAL_CI_SETUP_HELP_URLS: Readonly<Record<LocalCiSetupHelpId, string>> = {
+  // The runner failure hints name these ids; the hint module holds no URL.
+  'tls-derived-image': 'https://github.com/JoelBondoux/AtlasMind/blob/main/docs/local-ci-and-safe-runners.md#troubleshooting-the-runner-container-cannot-reach-github-tls-inspection',
+  'runner-troubleshooting': 'https://github.com/JoelBondoux/AtlasMind/blob/main/docs/local-ci-and-safe-runners.md#troubleshooting-the-runner-container',
   'docker-windows': 'https://docs.docker.com/desktop/setup/install/windows-install/',
   'docker-macos': 'https://docs.docker.com/desktop/setup/install/mac-install/',
   'docker-linux': 'https://docs.docker.com/engine/install/',
@@ -1297,6 +1337,7 @@ type ProjectDashboardMessage =
    * exact rows in a native picker before any removal is offered.
    */
   | { type: 'checkRoadmapIntegrity' }
+  | { type: 'syncLinkedRoadmaps' }
   /**
    * Ask AtlasMind to work the tree out and offer it.
    *
@@ -1430,6 +1471,12 @@ type ProjectDashboardMessage =
    */
   | { type: 'workOnCiFailure' }
   | { type: 'showLocalCiOutput' }
+  /**
+   * Check out the reviewed-PR contract's trusted base branch. No payload: the
+   * host re-reads the contract and takes the branch from it, never from the
+   * webview, and refuses on a dirty working tree.
+   */
+  | { type: 'checkoutReviewedPrTrustedBranch' }
   | { type: 'copyLocalCiQueueCommand' }
   | { type: 'sendLocalCiQueueCommandToTerminal' }
   /**
@@ -1544,7 +1591,7 @@ type ProjectDashboardMessage =
   | { type: 'markDeltaSeen' }
   | { type: 'setWorkflowGate'; payload: { key: string; enabled: boolean } }
   | { type: 'setAutomationCeiling'; payload: { level: string } }
-  | { type: 'setSessionApprovalMode'; payload: { mode: 'ask' | 'auto' | 'bypass' } }
+  | { type: 'setSessionApprovalMode'; payload: { mode: 'ask' | 'accept-edits' | 'auto' | 'bypass' } }
   | { type: 'createWorkflowConfig'; payload: { profile: string } }
   | { type: 'editWorkflowConfig'; payload: unknown }
   | { type: 'applyTeamRole'; payload: { roleId: string } }
@@ -2379,6 +2426,10 @@ function readLocalCiRunnerConfiguration(): LocalCiRunnerConfiguration {
     // Clamped inside the planner, so a hand-edited settings file cannot state
     // a share the policy would refuse.
     resourceSharePercent: configuration.get<number>('testing.resourceShare', 50),
+    gateQueueLockPath: configuration.get<string>('ci.gateQueue.lockPath', ''),
+    gateQueueStaleHours: configuration.get<number>('ci.gateQueue.staleHours', 3),
+    additionalCaFile: configuration.get<string>('ci.localRunner.additionalCaFile', ''),
+    additionalCaSha256: configuration.get<string>('ci.localRunner.additionalCaSha256', ''),
   };
 }
 
@@ -2899,7 +2950,7 @@ interface DashboardGithubLinksSnapshot {
 }
 
 interface DashboardGuidedWorkflowSnapshot {
-  approvalMode?: 'ask' | 'auto' | 'bypass';
+  approvalMode?: 'ask' | 'accept-edits' | 'auto' | 'bypass';
   stages: WorkflowStageDefinition[];
   progress: WorkflowProgress;
   /**
@@ -3006,6 +3057,15 @@ interface DashboardGuidedWorkflowSnapshot {
    * read at all. The page shows it instead of an unexplained empty state.
    */
   pullRequestsNotice?: string;
+  /**
+   * Each open pull request judged against the checks its base branch requires.
+   *
+   * Absent until pull requests have been read. A gap whose base branch could
+   * not be read is `unknown`, never clear: the rollup lists the checks that
+   * ran, and a required check nobody posted is not in it — the one fact that
+   * decides whether the branch can merge.
+   */
+  requiredCheckGaps?: RequiredCheckGap[];
   /**
    * Line-level review comments, keyed by pull-request number.
    *
@@ -3612,6 +3672,20 @@ interface DashboardSnapshot {
     /** Machine-owned execution fabric. Never populated from webview input. */
     localRunner: DashboardLocalCiRunnerSnapshot;
     /**
+     * Where the reviewed-PR route stands in the open folder: contract present,
+     * enabled, committed, on the trusted branch. Read from files and git on
+     * every collection — never from a webview — so the card can offer the step
+     * that would otherwise fail first instead of a fixed "Patch repository".
+     */
+    reviewedPrLocalCi: ReviewedPrLocalCiState;
+    /**
+     * What on the Pipeline page needs a person, ranked by a declared table:
+     * one lead card, absent when nothing does. Derived from the required-check
+     * gaps, the reviewed-PR state, the runner's failure hint and the classified
+     * CI failure, so the card and the pages it points at cannot disagree.
+     */
+    attention: PipelineAttention;
+    /**
      * Every route a check could run on, and whether it can here.
      *
      * Carried whole rather than reduced to the available ones: a route that is
@@ -3748,6 +3822,13 @@ interface DashboardSnapshot {
    * surfaces cannot hold different answers.
    */
   portalHosting: DashboardPortalHostingSnapshot;
+  /**
+   * Buzz persona teams and which identity runs each, on the Director page.
+   * Absent when Buzz is off and the project has no persona file, so a project
+   * that does not use Buzz sees nothing new. Ids, names, short key prefixes
+   * and dates only — never a prompt, a path, a key or a message.
+   */
+  buzzPersonas?: BuzzPersonaCardView;
   /** Human ownership for actionable records across the dashboard. */
   workAssignments: DashboardWorkAssignmentsSnapshot;
   /**
@@ -4609,6 +4690,53 @@ function collectUtilitiesSnapshot(
     verifiedAt: UTILITY_PACKS_VERIFIED_AT,
     assessed: evidence !== undefined,
   };
+}
+
+/**
+ * The Director's *Buzz agents* card: the project's personas, where each stands
+ * on this machine, and the teams the registry suggests. Read-only and offline
+ * — the manifest is rebuilt only to compare fingerprints, nothing is written —
+ * and a failure reads as no card rather than taking the page down.
+ */
+function collectBuzzPersonasSnapshot(atlas: AtlasMindContext, workspaceRoot: string | undefined): BuzzPersonaCardView | undefined {
+  if (!workspaceRoot) {
+    return undefined;
+  }
+  try {
+    const read = readBuzzPersonaDocument(workspaceRoot);
+    const buzzEnabled = vscode.workspace.getConfiguration('atlasmind').get<boolean>('buzz.enabled', false) === true;
+    if (!buzzEnabled && !read.exists) {
+      return undefined;
+    }
+    const registry = atlas.agentRegistry;
+    const agents = registry?.listAgents() ?? [];
+    const isEnabled = (id: string): boolean => registry?.isEnabled(id) ?? false;
+    const validation = read.document
+      ? validateBuzzPersonaProfiles(read.document, agents.map(agent => ({ id: agent.id, enabled: isEnabled(agent.id), oversight: isReviewOnlyAgent(agent) })))
+      : [];
+    const modelAccess = readManifestModelAccess();
+    const currentFingerprints: Record<string, string | undefined> = {};
+    for (const profile of read.document?.profiles ?? []) {
+      const built = buildBuzzPersonaManifest(profile, agents, isEnabled, modelAccess);
+      currentFingerprints[profile.id] = built.kind === 'ok' ? built.manifest.fingerprint : undefined;
+    }
+    const state = atlas.extensionContext?.workspaceState;
+    const suggestions = pendingRecommendations(
+      recommendBuzzPersonas(registry?.listEnabledAgents() ?? []),
+      read.document,
+      state?.get<RecommendationDismissals>(PERSONA_RECOMMENDATION_DISMISSALS_KEY, {}) ?? {},
+    );
+    return describeBuzzPersonaCard({
+      file: BUZZ_PERSONA_FILE.split(path.sep).join('/'),
+      read,
+      validation,
+      deployments: readPersonaDeployments(state?.get<unknown>(PERSONA_DEPLOYMENTS_KEY)),
+      currentFingerprints,
+      suggestions,
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -5505,6 +5633,13 @@ export class ProjectDashboardPanel {
    * exactly what happened here when a GraphQL 502 was being swallowed.
    */
   private pullRequestsNotice: string | undefined;
+  /**
+   * The checks each open pull request's base branch requires, keyed by branch.
+   * Read on the repository refresh beside the pull requests (two cheap `gh api`
+   * calls per distinct base, capped). A branch GitHub would not answer for is
+   * simply absent, which the gap derivation reports as unknown.
+   */
+  private requiredChecksState: Record<string, RequiredCheckReading> = {};
 
   /**
    * A `gh` failure in one short line, safe to render.
@@ -5827,7 +5962,7 @@ export class ProjectDashboardPanel {
       id: `local-runner-${queued.databaseId}`,
       source: 'local',
       routeId: 'local-runner',
-      routeLabel: 'Lend this computer to GitHub',
+      routeLabel: 'Lend this computer to trusted-branch pushes',
       evidence: 'linux-container',
       observation: 'live',
       status,
@@ -5884,8 +6019,8 @@ export class ProjectDashboardPanel {
       return undefined;
     }
     if (!this.localCiRunnerInstance) {
-      this.localCiOutput = vscode.window.createOutputChannel('AtlasMind Local CI');
-      this.context.subscriptions.push(this.localCiOutput);
+      // Shared with the reviewed-PR command, so one channel tells the whole story.
+      this.localCiOutput = getLocalCiOutputChannel();
       this.localCiRunnerInstance = new LocalCiRunnerManager(
         workspaceRoot,
         readLocalCiRunnerConfiguration(),
@@ -6342,6 +6477,9 @@ export class ProjectDashboardPanel {
       case 'importRoadmap':
         await this.handleImportRoadmap();
         break;
+      case 'syncLinkedRoadmaps':
+        await this.handleSyncLinkedRoadmaps();
+        return;
       case 'checkRoadmapIntegrity':
         await this.handleRoadmapIntegrityCheck();
         break;
@@ -6447,6 +6585,9 @@ export class ProjectDashboardPanel {
       }
       case 'createCiRoutingConfig':
         await this.handleCreateCiRoutingConfig();
+        return;
+      case 'checkoutReviewedPrTrustedBranch':
+        await this.handleCheckoutReviewedPrTrustedBranch();
         return;
       case 'refreshCiCredit':
         await this.handleRefreshCiCredit();
@@ -7258,7 +7399,7 @@ export class ProjectDashboardPanel {
   private async syncState(): Promise<void> {
     try {
       await this.refreshTrustedWorkflowReview();
-      const snapshot = await collectDashboardSnapshot(this.atlas, this.ideationAttachments, this.issuesState, this.pullRequestsState, this.ciState, this.releaseState, this.workflowConfig, this.auditLedger, { register: this.debtManager.get(), scanning: this.debtScanning }, this.reviewCommentsState, this.taxonomyState, this.pullRequestsNotice, this.localCiRunnerSnapshot(), this.ciRouting, this.ciCreditState, this.readCiBuildLedger(), this.advisoryState, this.portalRepoVisibility);
+      const snapshot = await collectDashboardSnapshot(this.atlas, this.ideationAttachments, this.issuesState, this.pullRequestsState, this.ciState, this.releaseState, this.workflowConfig, this.auditLedger, { register: this.debtManager.get(), scanning: this.debtScanning }, this.reviewCommentsState, this.taxonomyState, this.pullRequestsNotice, this.localCiRunnerSnapshot(), this.ciRouting, this.ciCreditState, this.readCiBuildLedger(), this.advisoryState, this.portalRepoVisibility, this.requiredChecksState);
       // Only keep polling while something is actually running. The schedule
       // itself decides when to stop, so this cannot become a permanent timer.
       this.scheduleCiBuildPoll(snapshot.delivery.builds.hasRunning);
@@ -8591,6 +8732,28 @@ export class ProjectDashboardPanel {
         }
       }
 
+      // What each open pull request's base branch *requires*, as opposed to
+      // what ran. Best-effort per branch: protection answers only an admin and
+      // only on a protected branch (404 otherwise), rulesets answer anyone who
+      // can read the repository, and the union is the requirement. A branch
+      // neither answers for is left out, so the page says "not read" rather
+      // than "requires nothing".
+      if (this.pullRequestsState) {
+        const readings: Record<string, RequiredCheckReading> = {};
+        for (const branch of requiredCheckBranchesToRead(this.pullRequestsState)) {
+          const ref = normalizeBranchRef(branch);
+          const [protectionRaw, rulesRaw] = await Promise.all([
+            runGh(workspaceRoot, ['api', `repos/${slug}/branches/${ref}/protection`]).catch(() => undefined),
+            runGh(workspaceRoot, ['api', `repos/${slug}/rules/branches/${ref}`]).catch(() => undefined),
+          ]);
+          const reading = parseRequiredCheckReading(branch, protectionRaw, rulesRaw);
+          if (reading) {
+            readings[branch] = reading;
+          }
+        }
+        this.requiredChecksState = readings;
+      }
+
       // Published for the same reason, and here specifically because the run
       // listing below is the slowest leg of the refresh.
       await this.syncState();
@@ -8815,6 +8978,14 @@ export class ProjectDashboardPanel {
               `Host reserve: ${plan.resources.reserveCpus} CPUs and ${plan.resources.reserveMemoryGb} GB RAM`,
               ...(plan.engineWillStart ? ['Docker Desktop is stopped and will be started.'] : []),
               ...(plan.imageMayBePulled ? ['The digest-pinned image is absent and will be downloaded.'] : []),
+              ...(plan.gateQueue
+                ? [plan.gateQueue.heldBy
+                  ? `CI gate queue: held by ${plan.gateQueue.heldBy}. The runner waits its turn, then holds ${plan.gateQueue.lockPath} until it exits.`
+                  : `CI gate queue: the runner holds ${plan.gateQueue.lockPath} until it exits, so no other gate on this computer runs beside it.`]
+                : []),
+              ...(plan.trustAnchor
+                ? [`Trusted root: ${plan.trustAnchor.subject} (SHA-256 ${plan.trustAnchor.fingerprintSha256.slice(0, 16)}…), verified and added to the container's own trust store. The container starts as root for that one step, then runs as the runner user.`]
+                : []),
               shutdown,
               '',
               // Narrowed in v0.375.0, when the Pipeline page gained a button
@@ -9522,6 +9693,70 @@ export class ProjectDashboardPanel {
    * into somebody's repository because they opened a tab would be putting words
    * in their mouth. The modal names the path and what the seed says.
    */
+  /**
+   * Check out the trusted base branch the reviewed-PR contract names.
+   *
+   * "Check out dev before lending this machine" was stated and not helped; a
+   * novice does not know how. The branch comes from the committed contract,
+   * re-read now — never from the message — and the switch is refused on any
+   * uncommitted change, because `git checkout` carrying changes across branches
+   * is how somebody loses track of what they were working on. Confirmed, and
+   * graded an effect by the dashboard's git guard, so a dry run records it.
+   */
+  private async handleCheckoutReviewedPrTrustedBranch(): Promise<void> {
+    const workspaceRoot = defaultWorkspaceRootPath();
+    if (!workspaceRoot) {
+      void vscode.window.showWarningMessage('Open the patched repository folder first.');
+      return;
+    }
+    const currentBranch = await runGit(workspaceRoot, ['branch', '--show-current']).then(value => value.trim()).catch(() => undefined);
+    const state = await collectReviewedPrLocalCiState(workspaceRoot, currentBranch);
+    if (state.contract !== 'enabled' || !state.trustedBaseBranch) {
+      void vscode.window.showInformationMessage(state.headline);
+      return;
+    }
+    if (state.onTrustedBranch) {
+      void vscode.window.showInformationMessage(`Already on ${state.trustedBaseBranch}.`);
+      return;
+    }
+    const dirty = await runGit(workspaceRoot, ['status', '--porcelain']).then(value => value.trim()).catch(() => undefined);
+    if (dirty === undefined) {
+      void vscode.window.showWarningMessage('Git could not report the working tree, so AtlasMind will not switch branches.');
+      return;
+    }
+    if (dirty.length > 0) {
+      const changed = dirty.split(/\r?\n/).filter(Boolean).length;
+      void vscode.window.showWarningMessage(
+        `Not switching: ${changed} uncommitted change${changed === 1 ? '' : 's'} in ${state.folderName}. Commit or stash them, then check out ${state.trustedBaseBranch}.`,
+      );
+      return;
+    }
+    const choice = await vscode.window.showWarningMessage(
+      `Check out ${state.trustedBaseBranch}?`,
+      {
+        modal: true,
+        detail: [
+          `Folder: ${state.folderName}`,
+          `Current branch: ${currentBranch || 'detached'}`,
+          `Target: ${state.trustedBaseBranch} (the trusted base branch named in ${state.contractPath})`,
+          '',
+          'The working tree is clean. Nothing is fetched, pulled or pushed; this is `git checkout` and nothing else.',
+        ].join('\n'),
+      },
+      `Check out ${state.trustedBaseBranch}`,
+    );
+    if (choice !== `Check out ${state.trustedBaseBranch}`) {
+      return;
+    }
+    try {
+      await runGit(workspaceRoot, ['checkout', state.trustedBaseBranch, '--']);
+      void vscode.window.showInformationMessage(`Checked out ${state.trustedBaseBranch}. Run reviewed PR when you are ready.`);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`Could not check out ${state.trustedBaseBranch}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    await this.syncState();
+  }
+
   private async handleCreateCiRoutingConfig(): Promise<void> {
     const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     if (!workspaceRoot) {
@@ -14279,148 +14514,110 @@ ${buildCardEvidenceSection(source, derivation)}`;
     }
   }
 
-  /**
-   * Keep external agents and secondary markdown roadmaps pointed at the SSOT.
-   *
-   * This is a once-per-panel load gate, not a render side effect. The instruction
-   * write owns one delimited block and is idempotent. Discovery is bounded to
-   * roadmap-named markdown paths, excludes AtlasMind memory and nested agent
-   * worktrees, and never reaches the network. A drift plan is always shown
-   * before additions, renames, or checkbox changes are written; conflicts and
-   * missing source entries remain untouched.
-   */
+  /** Keep editor instructions current without scanning unrelated documents for tasks. */
   private async ensureRoadmapSynchronization(): Promise<void> {
-    // Automatic, on open: an ambiguous home writes nothing here and the page's
-    // banner already says why — throwing would stall every handler queued
-    // behind this promise.
-    if (ssotHomeRoot().refusal) {
-      return;
-    }
+    if (ssotHomeRoot().refusal) return;
     const context = await this.readRoadmapDocument();
-    if (context === undefined) {
+    if (!context) return;
+    const instructions = await syncRoadmapInstructions(context.workspaceRoot, context.ssotPath)
+      .catch(() => ({ success: false }));
+    if (!instructions.success) {
+      void vscode.window.showWarningMessage('AtlasMind could not update the roadmap instructions.');
+    }
+  }
+
+  private roadmapSyncRunning = false;
+
+  private async handleSyncLinkedRoadmaps(): Promise<void> {
+    if (this.roadmapSyncRunning) return;
+    if (vscode.workspace.isTrusted === false) {
+      void vscode.window.showWarningMessage('Roadmap sync requires a trusted workspace.');
       return;
     }
-
-    const instructionResult = await syncRoadmapInstructions(context.workspaceRoot, context.ssotPath)
-      .catch(error => ({
-        success: false,
-        summary: error instanceof Error ? error.message : String(error),
-        updated: [] as string[],
-        skipped: [],
-      }));
-    if (!instructionResult.success) {
-      void vscode.window.showWarningMessage(
-        `AtlasMind could not install the roadmap synchronization rule for external agents: ${instructionResult.summary}`,
-      );
-    }
-
-    if (typeof vscode.workspace.findFiles !== 'function') {
-      return;
-    }
-    const ssotGlob = context.ssotPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    const exclude = `{**/node_modules/**,**/.git/**,**/.claude/worktrees/**,**/.agents/worktrees/**,**/.codex/worktrees/**,**/.cursor/worktrees/**,**/.kilo/**,**/.roo/worktrees/**,${ssotGlob}/**}`;
-    let discovered: vscode.Uri[];
+    this.roadmapSyncRunning = true;
     try {
-      const [named, contained] = await Promise.all([
-        vscode.workspace.findFiles(
-          new vscode.RelativePattern(context.workspaceRoot, '**/*[Rr][Oo][Aa][Dd][Mm][Aa][Pp]*.md'),
-          exclude,
-          MAX_IMPORT_FILES + 1,
-        ),
-        vscode.workspace.findFiles(
-          new vscode.RelativePattern(context.workspaceRoot, '**/{roadmap,roadmaps,ROADMAP,ROADMAPS}/**/*.md'),
-          exclude,
-          MAX_IMPORT_FILES + 1,
-        ),
-      ]);
-      discovered = [...new Map([...named, ...contained].map(uri => [uri.fsPath, uri])).values()];
-    } catch {
-      return;
-    }
-
-    const plausible = discovered
-      .map(uri => ({ uri, relative: path.relative(context.workspaceRoot, uri.fsPath).split(path.sep).join('/') }))
-      .filter(entry => isWorkspaceRoadmapMarkdownPath(entry.relative, context.ssotPath))
-      .sort((left, right) => left.relative.localeCompare(right.relative));
-    const candidates: typeof plausible = [];
-    for (const entry of plausible) {
-      if (await isInsideNestedGitCheckout(context.workspaceRoot, entry.uri.fsPath)) {
-        continue;
+      const context = await this.readRoadmapDocument();
+      if (!context) return;
+      const { workspaceRoot, ssotPath } = context;
+      if (context.items.some(item => item.nodeId === undefined)) {
+        void vscode.window.showWarningMessage('Open the Roadmap to finish assigning item IDs before syncing.');
+        return;
       }
-      candidates.push(entry);
-      if (candidates.length > MAX_IMPORT_FILES) {
-        break;
-      }
-    }
-    if (candidates.length === 0) {
-      return;
-    }
-
-    const files: Array<{ path: string; content: string }> = [];
-    const notes: string[] = [];
-    for (const candidate of candidates.slice(0, MAX_IMPORT_FILES)) {
-      try {
-        const stat = await fs.stat(candidate.uri.fsPath);
-        if (!stat.isFile() || stat.size > 1_000_000) {
-          notes.push(`${candidate.relative} was not read because it is not a regular markdown file under 1 MB.`);
-          continue;
-        }
-        files.push({ path: candidate.relative, content: await fs.readFile(candidate.uri.fsPath, 'utf8') });
-      } catch {
-        notes.push(`${candidate.relative} could not be read.`);
-      }
-    }
-    if (candidates.length > MAX_IMPORT_FILES) {
-      notes.push(`More than ${MAX_IMPORT_FILES} roadmap files were found; the rest were not read.`);
-    }
-    if (files.length === 0) {
-      return;
-    }
-
-    const parsed = parseAutomaticRoadmapItems(files);
-    const read: RoadmapImportRead = { ...parsed, notes: [...parsed.notes, ...notes] };
-    if (read.items.length === 0) {
-      return;
-    }
-
-    const graphRead = readRoadmapGraphFile(context.workspaceRoot, context.ssotPath);
-    if (graphRead.preserveExisting) {
-      void vscode.window.showWarningMessage(
-        graphRead.notice ?? 'The roadmap graph file was written by a newer AtlasMind. Secondary roadmaps were checked, but nothing was changed.',
-      );
-      return;
-    }
-    const recordById = new Map((graphRead.config?.nodes ?? []).map(node => [node.id, node]));
-    const existingLines: ExistingRoadmapLine[] = context.items.map(item => {
-      const imported = item.nodeId === undefined ? undefined : recordById.get(item.nodeId)?.imported;
-      return {
-        ...(item.nodeId === undefined ? {} : { nodeId: item.nodeId }),
-        text: item.text,
-        completed: item.completed,
-        ...(imported === undefined ? {} : { imported }),
+      let slug = '';
+      const issueSync: RoadmapIssueSync = {
+        repo: async () => {
+          slug = (await runGh(workspaceRoot, ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'])).trim();
+          return slug;
+        },
+        read: async number => {
+          const raw = await runGh(workspaceRoot, ['issue', 'view', String(number), '--repo', slug, '--json', 'state,stateReason']);
+          const state = JSON.parse(raw) as { state?: unknown; stateReason?: unknown };
+          if (state.state === 'OPEN') return 'open';
+          if (state.state === 'CLOSED') return state.stateReason === 'COMPLETED' ? 'completed' : 'not-planned';
+          throw new Error('GitHub returned an unknown issue status.');
+        },
+        write: async change => {
+          const decision = this.automationFor('issueWrites', 'auto');
+          if (!permits(decision.level, FIRST_WRITING_LEVEL)) throw new Error('Issue writes are disabled by the workflow settings.');
+          const action = change.after === 'completed' ? 'closeIssue' : 'reopenIssue';
+          const args = ['issue', change.after === 'completed' ? 'close' : 'reopen', String(change.number), '--repo', slug];
+          if (change.after === 'completed') args.push('--reason', 'completed');
+          const wrote = await this.runRecorded({
+            stageId: 'planning', action, actor: 'user', decision, requestedLevel: 'propose',
+            inputs: { repo: slug, action, args },
+          }, async () => {
+            await runGh(workspaceRoot, args);
+            return { ok: true };
+          });
+          if (!wrote) throw new Error('GitHub issue write was not applied.');
+        },
       };
-    });
-    const plan = planRoadmapImport(read, existingLines);
-    const changing = plan.counts.add + plan.counts.adopt + plan.counts.update;
-    if (changing === 0) {
-      if (plan.counts.conflict > 0 || plan.counts.missing > 0) {
-        await vscode.window.showWarningMessage(
-          'AtlasMind found roadmap drift that needs a decision.',
-          { modal: true, detail: describeRoadmapImportDetail(plan) },
-        );
+      const plan = await readRoadmapSyncPlan(workspaceRoot, ssotPath, issueSync);
+      if (!plan) {
+        void vscode.window.showInformationMessage('Configure linked roadmaps in ' + ssotPath + '/roadmap/sync.json. See the Roadmap documentation for the file format.');
+        return;
       }
-      return;
+      const detail = [
+        ...plan.files.flatMap(file => [
+          path.relative(plan.root, file.path) + ' · ' + file.edits.length + ' item changes',
+          ...file.edits.slice(0, 8).map(edit => '  ' + edit),
+          ...(file.edits.length > 8 ? ['  ' + String(file.edits.length - 8) + ' more'] : []),
+        ]),
+        ...plan.issues.map(issue => slug + '#' + issue.number + ' · ' + (issue.after === 'completed' ? 'close as completed' : 'reopen')),
+        ...plan.conflicts.slice(0, 20),
+        ...(plan.conflicts.length > 20 ? [String(plan.conflicts.length - 20) + ' more conflicts'] : []),
+      ].join('\n');
+      if (!plan.files.length && !plan.issues.length && !plan.stateChanged) {
+        if (plan.conflicts.length) {
+          await vscode.window.showWarningMessage('Roadmap sync needs a decision.', { modal: true, detail });
+        } else {
+          void vscode.window.showInformationMessage('Linked roadmaps and issues are up to date.');
+        }
+        return;
+      }
+      if (plan.issues.length && !permits(this.automationFor('issueWrites', 'auto').level, FIRST_WRITING_LEVEL)) {
+        await vscode.window.showWarningMessage('Issue writes are disabled by the workflow settings.', { modal: true, detail });
+        return;
+      }
+      const confirmation = await vscode.window.showWarningMessage(
+        'Apply roadmap synchronization?',
+        { modal: true, detail: detail || 'Record the current roadmap as the synchronization baseline.' },
+        'Apply sync',
+      );
+      if (confirmation !== 'Apply sync' || !await applyRoadmapSyncPlan(plan, issueSync)) return;
+      await this.atlas.memoryManager.loadFromDisk(vscode.Uri.file(path.join(workspaceRoot, ssotPath)));
+      this.atlas.memoryRefresh.fire();
+      await this.syncState();
+      if (plan.issues.length) await this.handleRefreshIssues();
+      void vscode.window.showInformationMessage(plan.conflicts.length
+        ? 'Roadmap sync applied. ' + plan.conflicts.length + ' conflicts need review.'
+        : 'Roadmap sync applied.');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      void vscode.window.showWarningMessage('Roadmap sync stopped. Review and retry. ' + message.slice(0, 260));
+    } finally {
+      this.roadmapSyncRunning = false;
     }
-
-    const confirmation = await vscode.window.showWarningMessage(
-      `Reconcile ${changing} secondary-roadmap change${changing === 1 ? '' : 's'} into AtlasMind?`,
-      { modal: true, detail: describeRoadmapImportDetail(plan) },
-      'Reconcile now',
-    );
-    if (confirmation !== 'Reconcile now') {
-      return;
-    }
-    await this.applyRoadmapImport(context, read, plan);
   }
 
   /** Persist the graph and redraw. One place, so no handler can forget the refresh. */
@@ -15068,7 +15265,7 @@ ${buildCardEvidenceSection(source, derivation)}`;
    * This is deliberately provenance-led. Wording alone is never evidence that
    * a roadmap item is wrong: "write integration tests" may be perfectly valid
    * planned work. A row is offered only when it has a stored Markdown import
-   * record and its current source is either a detailed plan document or places
+   * record and its current source is archived, is a detailed plan, or places
    * that exact checkbox under a validation-only heading. Unreadable, missing,
    * hand-written, and ambiguous rows are left out.
    *
@@ -15128,13 +15325,15 @@ ${buildCardEvidenceSection(source, derivation)}`;
     const assessment = assessAutomaticRoadmapItems(files);
     const detailedPlanPaths = new Set(assessment.detailedPlanPaths);
     const exclusionById = new Map(assessment.exclusions.map(exclusion => [exclusion.sourceId, exclusion]));
+    const archivePaths = new Set(files.filter(file => file.path.split('/').some(segment => /^(?:archive|archives|archived)$/i.test(segment))).map(file => file.path));
     const findings = imported.flatMap(entry => {
+      const archived = archivePaths.has(entry.sourcePath);
       const exclusion = exclusionById.get(entry.record.sourceId);
       const detailedPlan = detailedPlanPaths.has(entry.sourcePath);
-      if (!detailedPlan && exclusion === undefined) {
+      if (!archived && !detailedPlan && exclusion === undefined) {
         return [];
       }
-      const reason = detailedPlan
+      const reason = archived ? 'Imported from an archived roadmap source' : detailedPlan
         ? 'Imported from a detailed implementation plan'
         : `Imported from ${exclusion?.context ? `the “${exclusion.context}” checklist` : 'a validation-only checklist'}`;
       return [{ ...entry, reason }];
@@ -15147,7 +15346,7 @@ ${buildCardEvidenceSection(source, derivation)}`;
           modal: true,
           detail: [
             'RESULT',
-            '  • No imported entries could be proven to come from a detailed plan or validation-only checklist.',
+            '  • No imported entries could be traced to an archive, a detailed plan, or a validation-only checklist.',
             '',
             'SCOPE',
             `  • ${imported.length} Markdown-imported roadmap ${imported.length === 1 ? 'entry' : 'entries'} checked`,
@@ -18532,7 +18731,7 @@ export function isProjectDashboardMessage(message: unknown): message is ProjectD
   if (candidate['type'] === 'saveBranchPreferences') {
     return normalizeBranchDashboardPreferences(candidate['payload']) !== undefined;
   }
-  if (candidate['type'] === 'ready' || candidate['type'] === 'refresh' || candidate['type'] === 'fetchBranches' || candidate['type'] === 'runGapAnalysis' || candidate['type'] === 'markDeliveryReviewed' || candidate['type'] === 'reimportDelivery' || candidate['type'] === 'seedDirectorFromRepo' || candidate['type'] === 'seedDocumentsFromRepo' || candidate['type'] === 'createRoadmapGate' || candidate['type'] === 'importRoadmap' || candidate['type'] === 'scanReleaseMatrixDocuments' || candidate['type'] === 'checkRoadmapIntegrity' || candidate['type'] === 'recordVitalFileOwners' || candidate['type'] === 'discussDashboardError') {
+  if (candidate['type'] === 'ready' || candidate['type'] === 'refresh' || candidate['type'] === 'fetchBranches' || candidate['type'] === 'runGapAnalysis' || candidate['type'] === 'markDeliveryReviewed' || candidate['type'] === 'reimportDelivery' || candidate['type'] === 'seedDirectorFromRepo' || candidate['type'] === 'seedDocumentsFromRepo' || candidate['type'] === 'createRoadmapGate' || candidate['type'] === 'importRoadmap' || candidate['type'] === 'scanReleaseMatrixDocuments' || candidate['type'] === 'checkRoadmapIntegrity' || candidate['type'] === 'syncLinkedRoadmaps' || candidate['type'] === 'recordVitalFileOwners' || candidate['type'] === 'discussDashboardError') {
     return true;
   }
 
@@ -18623,6 +18822,7 @@ export function isProjectDashboardMessage(message: unknown): message is ProjectD
     || candidate['type'] === 'stopLocalCiRunner'
     || candidate['type'] === 'clearLocalCiStrays'
     || candidate['type'] === 'showLocalCiOutput'
+    || candidate['type'] === 'checkoutReviewedPrTrustedBranch'
     || candidate['type'] === 'copyLocalCiQueueCommand'
     || candidate['type'] === 'sendLocalCiQueueCommandToTerminal'
     || candidate['type'] === 'queueLocalCiWorkflowRun'
@@ -18979,7 +19179,7 @@ export function isProjectDashboardMessage(message: unknown): message is ProjectD
     const payload = candidate['payload'] as Record<string, unknown> | undefined;
     return typeof payload === 'object' && payload !== null
       && typeof payload['mode'] === 'string'
-      && ['ask', 'auto', 'bypass'].includes(payload['mode']);
+      && ['ask', 'accept-edits', 'auto', 'bypass'].includes(payload['mode']);
   }
 
   // Both workflow writes touch a file that gets committed, so the shape is
@@ -19490,7 +19690,7 @@ export function normalizeDashboardPromptRequest(payload: unknown): { prompt: str
  * zero, and a repository with no CI reports "no checks" rather than "0% passing".
  */
 function buildGuidedWorkflowSnapshot(input: {
-  sessionApprovalMode?: 'ask' | 'auto' | 'bypass';
+  sessionApprovalMode?: 'ask' | 'accept-edits' | 'auto' | 'bypass';
   configuration: vscode.WorkspaceConfiguration;
   gitSnapshot: GitSnapshot;
   packageVersion: string;
@@ -19500,6 +19700,10 @@ function buildGuidedWorkflowSnapshot(input: {
   pullRequests?: readonly PullRequestRecord[];
   /** Why the pull-request read is incomplete, when it is. */
   pullRequestsNotice?: string;
+  /** What each open pull request's base branch requires, keyed by branch. Absent branches were not read. */
+  requiredChecks?: Record<string, RequiredCheckReading>;
+  /** The status the reviewed-PR route posts, so a missing one can name its action. */
+  localCiStatusContext?: string;
   /** Line-level review comments, by pull-request number, once fetched. */
   reviewComments?: Record<string, ReviewCommentRecord[]>;
   ci?: DashboardCiIntelligence;
@@ -19805,6 +20009,9 @@ function buildGuidedWorkflowSnapshot(input: {
     ...(prMetrics === undefined ? {} : { pullRequests: prMetrics }),
     ...(input.pullRequests === undefined ? {} : { pullRequestRecords: [...input.pullRequests] }),
     ...(input.pullRequestsNotice === undefined ? {} : { pullRequestsNotice: input.pullRequestsNotice }),
+    ...(input.pullRequests === undefined
+      ? {}
+      : { requiredCheckGaps: deriveRequiredCheckGaps(input.pullRequests, input.requiredChecks ?? {}, input.localCiStatusContext ?? 'AtlasMind/local-ci') }),
     ...(input.reviewComments === undefined ? {} : { reviewComments: input.reviewComments }),
     ...(input.ci === undefined ? {} : { ciIntelligence: input.ci }),
     archetype: {
@@ -20760,6 +20967,10 @@ async function collectDashboardSnapshot(
   // which `portalHosting` treats as public — the assumption that keeps a secret,
   // and the reason probing `gh` on a render path is not worth it.
   portalVisibility: RepositoryVisibility = 'unknown',
+  // What each open pull request's base branch requires, read by the panel on
+  // the repository refresh. Empty means nothing was read, which the derivation
+  // reports per pull request as unknown rather than as clear.
+  requiredChecks: Record<string, RequiredCheckReading> = {},
 ): Promise<DashboardSnapshot> {
   const firstWorkspaceFolder = defaultWorkspaceFolder();
   const ssotHome = ssotHomeRoot();
@@ -20850,6 +21061,13 @@ async function collectDashboardSnapshot(
     workflowConfigManager?.getConfig()?.branches.protected ?? [],
   );
   const versionSnapshot = await collectVersionSnapshot(workspaceRoot, gitSnapshot.currentBranch, packageSnapshot.version);
+  const reviewedPrLocalCi = await collectReviewedPrLocalCiState(
+    workspaceRoot,
+    // The git snapshot spells "no answer" and "detached" as words; the pure
+    // derivation wants undefined and the empty string respectively.
+    gitSnapshot.currentBranch === 'Not a git repository' ? undefined
+      : gitSnapshot.currentBranch === 'Detached' ? '' : gitSnapshot.currentBranch,
+  );
   // The pipeline is declared in project memory, so it is drawn only where
   // project memory has a home.
   const stagePipeline = await collectDeliveryStagePipeline(atlas, ssotRoot, gitSnapshot.currentBranch, workflowSnapshot.map(workflow => workflow.name));
@@ -20980,7 +21198,7 @@ async function collectDashboardSnapshot(
         : ci.runs[0]!.conclusion === 'failure'
           ? 'failure' as const
           : 'pending' as const;
-  const codeownersPresent = await fileExists(workspaceRoot ? path.join(workspaceRoot, '.github', 'CODEOWNERS') : undefined);
+  const codeownersPresent = await readWorkspaceCodeowners(workspaceRoot) !== undefined;
   const prTemplatePresent = await fileExists(workspaceRoot ? path.join(workspaceRoot, '.github', 'pull_request_template.md') : undefined);
   const issueTemplateCount = await countIssueTemplates(workspaceRoot);
   const autopilot = atlas.toolApprovalManager.isAutopilot();
@@ -21315,6 +21533,47 @@ async function collectDashboardSnapshot(
   // on a render path would be paying for the same bytes to say the same thing.
   const archetypeEvidence = await collectArchetypeEvidence(workspaceRoot);
 
+  const guidedWorkflowSnapshot = withObservedDelta(atlas, workspaceRoot, buildGuidedWorkflowSnapshot({
+    sessionApprovalMode: atlas.toolApprovalManager.getApprovalMode?.()
+      ?? (atlas.toolApprovalManager.isAutopilot() ? 'bypass' : 'ask'),
+    configuration,
+    gitSnapshot,
+    // Detection reads dependency names the package snapshot already loaded, so
+    // this adds no I/O. Absent evidence means "we did not look", which the
+    // surface reports as such rather than as "generic project".
+    ...(archetypeEvidence === undefined ? {} : { archetypeEvidence }),
+    packageVersion: packageSnapshot.version,
+    ciWorkflowCount: workflowSnapshot.length,
+    testing: testingSnapshot,
+    issues: dashboardIssues,
+    ...(pullRequests === undefined ? {} : { pullRequests }),
+    requiredChecks,
+    ...(reviewedPrLocalCi.statusContext === undefined ? {} : { localCiStatusContext: reviewedPrLocalCi.statusContext }),
+    ...(ci === undefined ? {} : { ci }),
+    changelogPresent,
+    ...(workflowConfigManager?.getConfig() === undefined
+      ? {} : { workflowConfig: workflowConfigManager!.getConfig()! }),
+    ...(workflowConfigManager?.getNotice() === undefined
+      ? {} : { workflowConfigNotice: workflowConfigManager!.getNotice()! }),
+    knownAgentIds: agents.map(agent => agent.id),
+    hasDebtRegister: (debt?.register.entries.length ?? 0) > 0 || debt?.register.lastScanAt !== undefined,
+    ...(latestCiConclusion === undefined ? {} : {
+      ciStatus: latestCiConclusion === 'success' ? 'pass' as const
+        : latestCiConclusion === 'failure' ? 'fail' as const
+          : latestCiConclusion === 'pending' ? 'pending' as const : 'none' as const,
+    }),
+    staleDocumentCount: documentsSnapshot.reviewDueCount,
+    ...(auditLedger === undefined ? {} : {
+      auditSummary: auditLedger.getSummary(),
+      auditRecent: auditLedger.getFile().records.slice(0, 25),
+    }),
+    ...(changelog === undefined ? {} : { changelog }),
+    ...(commitsSinceTag === undefined ? {} : { commitsSinceTag }),
+    prTemplatePresent,
+    codeownersPresent,
+    issueTemplateCount,
+    commitSeries: buildDailySeries(gitSnapshot.commitDates, SERIES_DAY_RANGE),
+  }), observedScope);
   const snapshot: Omit<DashboardSnapshot, 'attention' | 'workAssignments' | 'vitalFiles'> = {
     generatedAt: new Date().toISOString(),
     ssotPresent: ssotSnapshot.totalFiles > 0 || memoryEntries.length > 0,
@@ -21508,45 +21767,7 @@ async function collectDashboardSnapshot(
       now: Date.now(),
     }),
     githubLinks: buildGithubLinksSnapshot(gitSnapshot.remoteUrl ?? dashboardIssues.repoSlug),
-    guidedWorkflow: withObservedDelta(atlas, workspaceRoot, buildGuidedWorkflowSnapshot({
-      sessionApprovalMode: atlas.toolApprovalManager.getApprovalMode?.()
-        ?? (atlas.toolApprovalManager.isAutopilot() ? 'bypass' : 'ask'),
-      configuration,
-      gitSnapshot,
-      // Detection reads dependency names the package snapshot already loaded, so
-      // this adds no I/O. Absent evidence means "we did not look", which the
-      // surface reports as such rather than as "generic project".
-      ...(archetypeEvidence === undefined ? {} : { archetypeEvidence }),
-      packageVersion: packageSnapshot.version,
-      ciWorkflowCount: workflowSnapshot.length,
-      testing: testingSnapshot,
-      issues: dashboardIssues,
-      ...(pullRequests === undefined ? {} : { pullRequests }),
-      ...(ci === undefined ? {} : { ci }),
-      changelogPresent,
-      ...(workflowConfigManager?.getConfig() === undefined
-        ? {} : { workflowConfig: workflowConfigManager!.getConfig()! }),
-      ...(workflowConfigManager?.getNotice() === undefined
-        ? {} : { workflowConfigNotice: workflowConfigManager!.getNotice()! }),
-      knownAgentIds: agents.map(agent => agent.id),
-      hasDebtRegister: (debt?.register.entries.length ?? 0) > 0 || debt?.register.lastScanAt !== undefined,
-      ...(latestCiConclusion === undefined ? {} : {
-        ciStatus: latestCiConclusion === 'success' ? 'pass' as const
-          : latestCiConclusion === 'failure' ? 'fail' as const
-            : latestCiConclusion === 'pending' ? 'pending' as const : 'none' as const,
-      }),
-      staleDocumentCount: documentsSnapshot.reviewDueCount,
-      ...(auditLedger === undefined ? {} : {
-        auditSummary: auditLedger.getSummary(),
-        auditRecent: auditLedger.getFile().records.slice(0, 25),
-      }),
-      ...(changelog === undefined ? {} : { changelog }),
-      ...(commitsSinceTag === undefined ? {} : { commitsSinceTag }),
-      prTemplatePresent,
-      codeownersPresent,
-      issueTemplateCount,
-      commitSeries: buildDailySeries(gitSnapshot.commitDates, SERIES_DAY_RANGE),
-    }), observedScope),
+    guidedWorkflow: guidedWorkflowSnapshot,
     issues: dashboardIssues,
     security: {
       toolApprovalMode,
@@ -21577,6 +21798,13 @@ async function collectDashboardSnapshot(
         ...(localRunner ?? initialLocalCiRunnerSnapshot(readLocalCiRunnerConfiguration())),
         enablement: readLocalCiRunnerEnablement(),
       },
+      reviewedPrLocalCi,
+      attention: derivePipelineAttention({
+        ...(guidedWorkflowSnapshot.requiredCheckGaps === undefined ? {} : { requiredCheckGaps: guidedWorkflowSnapshot.requiredCheckGaps }),
+        reviewedPr: reviewedPrLocalCi,
+        ...(localRunner === undefined ? {} : { runner: { lifecycle: localRunner.lifecycle, ...(localRunner.failureHint ? { failureHint: localRunner.failureHint } : {}) } }),
+        ...(ci?.report === undefined ? {} : { ciFailure: { classification: ci.report.classification, jobName: ci.report.jobName, stepName: ci.report.stepName } }),
+      }),
       builds: buildsSnapshot,
       routing: routingSnapshot,
       routes: routeAvailability,
@@ -21593,6 +21821,7 @@ async function collectDashboardSnapshot(
       runbooks: deliveryRunbooks,
     },
     utilities: collectUtilitiesSnapshot(archetypeEvidence),
+    buzzPersonas: collectBuzzPersonasSnapshot(atlas, workspaceRoot),
     portalHosting: collectPortalHostingSnapshot(
       ssotRoot,
       directorSnapshot.config ?? undefined,
@@ -22790,10 +23019,8 @@ function countBranchImpactCategories(paths: readonly string[]): Array<{ name: st
     .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name));
 }
 
-async function collectBranchOwnership(
-  workspaceRoot: string,
-  changedPaths: readonly string[],
-): Promise<BranchOwnershipMatch> {
+export async function readWorkspaceCodeowners(workspaceRoot: string | undefined): Promise<string | undefined> {
+  if (!workspaceRoot) return undefined;
   const candidates = [
     path.join(workspaceRoot, '.github', 'CODEOWNERS'),
     path.join(workspaceRoot, 'CODEOWNERS'),
@@ -22801,11 +23028,21 @@ async function collectBranchOwnership(
   ];
   for (const candidate of candidates) {
     try {
-      const content = await fs.readFile(candidate, 'utf8');
-      return matchBranchCodeowners(parseBranchCodeowners(content), changedPaths);
+      return await fs.readFile(candidate, 'utf8');
     } catch {
       // GitHub uses the first CODEOWNERS file in this same search order.
     }
+  }
+  return undefined;
+}
+
+async function collectBranchOwnership(
+  workspaceRoot: string,
+  changedPaths: readonly string[],
+): Promise<BranchOwnershipMatch> {
+  const content = await readWorkspaceCodeowners(workspaceRoot);
+  if (content !== undefined) {
+    return matchBranchCodeowners(parseBranchCodeowners(content), changedPaths);
   }
   return {
     owners: [],
@@ -23011,6 +23248,52 @@ function withConfiguredProtectedBranches(
         ? item
         : { ...item, protected: true }),
   };
+}
+
+/**
+ * The reviewed-PR route's standing, from the files and git alone.
+ *
+ * Three reads and one git status, all bounded to the three managed paths; no
+ * `gh`, no network. A read that fails yields `undefined` for that input, which
+ * the pure derivation reports as "not checked" rather than as ready. With no
+ * workspace the state is `absent` for a folder called "No Workspace", so the
+ * card still says what it looked for.
+ */
+async function collectReviewedPrLocalCiState(
+  workspaceRoot: string | undefined,
+  currentBranch: string | undefined,
+): Promise<ReviewedPrLocalCiState> {
+  const folderName = workspaceRoot ? path.basename(workspaceRoot) : 'No Workspace';
+  if (!workspaceRoot) {
+    return deriveReviewedPrLocalCiState({ folderName, contractRaw: undefined, currentBranch: undefined, managedStatus: undefined });
+  }
+  const readManaged = async (relativePath: string): Promise<string | undefined> => {
+    try {
+      return await fs.readFile(path.join(workspaceRoot, ...relativePath.split('/')), 'utf8');
+    } catch {
+      return undefined;
+    }
+  };
+  const [contractRaw, runnerText, workflowText] = await Promise.all([
+    readManaged(REVIEWED_PR_LOCAL_CI_CONFIG_PATH),
+    readManaged(REVIEWED_PR_LOCAL_CI_RUNNER_PATH),
+    readManaged(REVIEWED_PR_LOCAL_CI_WORKFLOW_PATH),
+  ]);
+  // Only asked when a contract exists: a folder that was never patched has
+  // nothing to be dirty, and the status read is the one git call here.
+  const managedStatus = contractRaw === undefined
+    ? ''
+    : await runGit(workspaceRoot, [
+      'status', '--porcelain', '--', REVIEWED_PR_LOCAL_CI_CONFIG_PATH, REVIEWED_PR_LOCAL_CI_RUNNER_PATH, REVIEWED_PR_LOCAL_CI_WORKFLOW_PATH,
+    ]).catch(() => undefined);
+  return deriveReviewedPrLocalCiState({
+    folderName,
+    contractRaw,
+    ...(runnerText === undefined ? {} : { runnerText }),
+    ...(workflowText === undefined ? {} : { workflowText }),
+    currentBranch,
+    managedStatus,
+  });
 }
 
 async function collectGitSnapshot(workspaceRoot: string | undefined): Promise<GitSnapshot> {
@@ -24832,7 +25115,7 @@ async function detectDirectorSignals(workspaceRoot: string): Promise<ProjectDire
 
   // CODEOWNERS owner handles.
   try {
-    const raw = await fs.readFile(path.join(workspaceRoot, '.github', 'CODEOWNERS'), 'utf-8');
+    const raw = await readWorkspaceCodeowners(workspaceRoot) ?? '';
     const handles = new Set<string>();
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim();
@@ -31418,6 +31701,10 @@ const DASHBOARD_CSS = `
   }
   .ci-studio-tabs button small.warn { color: var(--dash-warn); }
   .ci-studio-tabs button small.bad { color: var(--dash-critical); }
+  /* The static second line: what a person does on the tile, before the metric. */
+  .ci-studio-tabs button small.ci-tab-desc { color: inherit; opacity: 0.92; letter-spacing: 0; font-size: 11px; }
+  .ci-studio-explain { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 11.5px; color: var(--dash-muted); margin: 6px 2px 10px; }
+  .ci-studio-explain .action-link { margin-left: 6px; }
   .ci-studio-status { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; }
   .ci-status-chip {
     font-size: 11px;
@@ -31919,6 +32206,31 @@ const DASHBOARD_CSS = `
     outline-offset: -2px;
   }
 
+  /* Runners & rules: four numbered sections, each with a one-line definition. */
+  .ci-rules-sections { gap: 14px; }
+  .ci-rules-section { display: grid; gap: 10px; }
+  .ci-rules-section-head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .ci-rules-section-head > div { flex: 1 1 240px; min-width: 0; }
+  .ci-rules-section-head h3 { margin: 0; font-size: 14px; }
+  .ci-rules-section-head p { margin: 2px 0 0; }
+  .ci-rules-section-number {
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--dash-accent-strong);
+    border: 1px solid var(--dash-accent-strong);
+    margin-top: 1px;
+  }
+  .ci-rules-section-summary { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dash-muted); flex: 0 0 auto; }
+  .ci-rules-section.collapsed { gap: 0; }
+  .ci-rules-advanced-toggle { justify-content: flex-end; }
+  .ci-rules-limits-fine { margin-top: 8px; }
   .ci-rules-credit {
     display: flex;
     align-items: center;
@@ -31946,6 +32258,11 @@ const DASHBOARD_CSS = `
   .ci-rules-decision p { margin: 3px 0 0; }
 
   .ci-executor-list { display: grid; gap: 7px; }
+  .ci-executor-reviewed-pr { border-style: solid; }
+  .ci-routes-explainer { margin-bottom: 10px; }
+  .ci-routes-explainer p { margin: 4px 0 0; }
+  .ci-reviewed-pr-facts { margin: 6px 0 2px; }
+  .ci-reviewed-pr-instruction code { font-size: 12px; }
   .ci-executor-row {
     display: flex;
     align-items: center;

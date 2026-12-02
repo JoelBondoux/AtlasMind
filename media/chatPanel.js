@@ -1704,7 +1704,7 @@
 
       var allowedDecisions = Array.isArray(request.allowedDecisions) && request.allowedDecisions.length > 0
         ? request.allowedDecisions
-        : ['allow-once', 'bypass-task', 'autopilot', 'deny'];
+        : ['allow-once', 'allow-category', 'bypass-task', 'autopilot', 'deny'];
       var decisionLabels = request.decisionLabels || {};
       var actions = document.createElement('div');
       actions.className = 'approval-actions';
@@ -1712,6 +1712,7 @@
         var decision = allowedDecisions[decisionIndex];
         var label = decisionLabels[decision]
           || (decision === 'allow-once' ? 'Allow Once'
+            : decision === 'allow-category' ? 'Allow all of this kind for this task'
             : decision === 'bypass-task' ? 'Bypass Approvals'
               : decision === 'autopilot' ? 'Autopilot'
                 : decision === 'acknowledge-source' ? 'Allow for this task — I’ve seen the source'
@@ -2521,6 +2522,13 @@
       actions.appendChild(renderDiscoveredResourceButtons(entry.meta.discoveredResources));
     }
 
+    // Installed tools this agent may not use, with one chip per scope. The chip
+    // posts the reply id, the key and the scope; the host checks the key was
+    // offered on this reply and confirms anything wider than this chat.
+    if (entry.meta && Array.isArray(entry.meta.toolGrantSuggestions) && entry.meta.toolGrantSuggestions.length > 0) {
+      actions.appendChild(renderToolGrantOffers(entry.id, entry.meta.toolGrantSuggestions));
+    }
+
     if (entry.meta && entry.meta.followupQuestion && Array.isArray(entry.meta.suggestedFollowups) && entry.meta.suggestedFollowups.length > 0) {
       actions.appendChild(renderAssistantFollowupControls(entry.id, entry.meta.followupQuestion, entry.meta.suggestedFollowups));
     }
@@ -2615,6 +2623,74 @@
         };
       }(resource.identifier)));
       wrapper.appendChild(btn);
+    }
+    return wrapper;
+  }
+
+  var TOOL_GRANT_SCOPES = [
+    { scope: 'session', label: 'This chat', title: 'Only this conversation, until VS Code reloads.' },
+    { scope: 'project', label: 'This project', title: 'This workspace. Stored for you on this machine, not in the repository. You confirm first.' },
+    { scope: 'global', label: 'All projects', title: 'Every workspace you open. You confirm first.' },
+  ];
+
+  function describeGrantedScopes(scopes) {
+    var names = { session: 'this chat', project: 'this project', global: 'all projects' };
+    return scopes.map(function (scope) { return names[scope] || scope; }).join(', ');
+  }
+
+  function renderToolGrantOffers(entryId, suggestions) {
+    var wrapper = document.createElement('div');
+    wrapper.className = 'tool-grant-offers';
+    wrapper.setAttribute('aria-label', 'Installed tools this reply could have used');
+    var grantedByKey = (latestState && latestState.toolGrantScopes) || {};
+    for (var i = 0; i < suggestions.length && i < 3; i += 1) {
+      var suggestion = suggestions[i];
+      if (!suggestion || typeof suggestion.key !== 'string' || typeof suggestion.label !== 'string') {
+        continue;
+      }
+      var granted = Array.isArray(grantedByKey[suggestion.key]) ? grantedByKey[suggestion.key] : [];
+      var row = document.createElement('div');
+      row.className = 'tool-grant-offer' + (granted.length > 0 ? ' is-granted' : '');
+
+      var text = document.createElement('span');
+      text.className = 'tool-grant-text';
+      var tools = Array.isArray(suggestion.matchedTools) && suggestion.matchedTools.length > 0
+        ? ' (' + suggestion.matchedTools.join(', ') + ')'
+        : '';
+      if (granted.length > 0) {
+        text.textContent = '✓ ' + suggestion.label + ' is enabled for ' + describeGrantedScopes(granted) + '. Ask again to use it.';
+      } else if (suggestion.kind === 'mcp-server') {
+        text.textContent = suggestion.label + ' is connected but not enabled for chat' + tools + '. Enable for:';
+      } else if (suggestion.switchedOff) {
+        text.textContent = suggestion.label + ' is switched off. Enable for:';
+      } else {
+        text.textContent = suggestion.label + ' is installed but not available to this agent. Enable for:';
+      }
+      row.appendChild(text);
+
+      var chips = document.createElement('span');
+      chips.className = 'quick-reply-buttons tool-grant-chips';
+      for (var j = 0; j < TOOL_GRANT_SCOPES.length; j += 1) {
+        var option = TOOL_GRANT_SCOPES[j];
+        if (granted.indexOf(option.scope) >= 0) {
+          continue;
+        }
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'quick-reply-btn tool-grant-chip';
+        btn.textContent = option.label;
+        btn.title = option.title + ' Every call still goes through tool approval.';
+        btn.addEventListener('click', (function (key, scope) {
+          return function () {
+            vscode.postMessage({ type: 'grantToolAccess', payload: { entryId: entryId, key: key, scope: scope } });
+          };
+        }(suggestion.key, option.scope)));
+        chips.appendChild(btn);
+      }
+      if (chips.childNodes.length > 0) {
+        row.appendChild(chips);
+      }
+      wrapper.appendChild(row);
     }
     return wrapper;
   }
@@ -5256,11 +5332,12 @@
       renderRecoveryNotice(state.recoveryNotice);
       if (toggleAutopilotBtn) {
         var approvalMode = state.approvalMode || (state.autopilotEnabled ? 'bypass' : 'ask');
-        var modeLabel = approvalMode === 'auto' ? 'Auto' : approvalMode === 'bypass' ? 'Bypass' : 'Ask';
+        var modeLabel = approvalMode === 'accept-edits' ? 'Accept edits'
+          : approvalMode === 'auto' ? 'Auto' : approvalMode === 'bypass' ? 'Bypass' : 'Ask';
         var approvalModeLabel = document.getElementById('approvalModeLabel');
         if (approvalModeLabel) { approvalModeLabel.textContent = modeLabel; }
         toggleAutopilotBtn.dataset.approvalMode = approvalMode;
-        toggleAutopilotBtn.title = 'Approvals: ' + modeLabel + ' — choose Ask, Auto (model-reviewed), or Bypass';
+        toggleAutopilotBtn.title = 'Approvals: ' + modeLabel + ' — choose Ask, Accept edits, Auto (model-reviewed), or Bypass';
         toggleAutopilotBtn.setAttribute('aria-label', toggleAutopilotBtn.title);
       }
 

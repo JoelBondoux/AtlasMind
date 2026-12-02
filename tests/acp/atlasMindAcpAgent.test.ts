@@ -44,6 +44,65 @@ function createClient() {
 }
 
 describe('AtlasMindAcpAgent', () => {
+  it('preserves stable v1 replies, denied writes and cancellation through the official SDK transport', async () => {
+    const acp = await import('@agentclientprotocol/sdk');
+    const outbound = new TransformStream<Uint8Array, Uint8Array>();
+    const inbound = new TransformStream<Uint8Array, Uint8Array>();
+    const workspaceRoot = path.resolve('C:/workspace');
+    const runtime = createRuntime();
+    const implementation = new AtlasMindAcpAgent({ workspaceRoot, version: '1.0.0', runtime });
+    const updates: unknown[] = [];
+    const permissions: unknown[] = [];
+    let started!: () => void;
+    const waiting = new Promise<void>(resolve => { started = resolve; });
+    let calls = 0;
+    runtime.orchestrator.processTaskWithAgent.mockImplementation(async (request: any, _agent: unknown, onChunk: any) => {
+      if (calls++ === 0) {
+        const decision = await implementation.toolApprovalGate(request.id, 'file-write', {
+          path: path.join(workspaceRoot, 'file.txt'), content: 'change',
+        });
+        expect(decision.approved).toBe(false);
+        onChunk('Write refused');
+      } else {
+        started();
+        await new Promise<void>(resolve => request.signal.addEventListener('abort', () => resolve(), { once: true }));
+      }
+      return { response: 'Write refused', agentId: 'default', modelUsed: 'local/echo' };
+    });
+    const server = acp.agent({ name: 'atlasmind' })
+      .onRequest('initialize', ctx => implementation.initialize(ctx.params))
+      .onRequest('session/new', ctx => implementation.newSession(ctx.params))
+      .onRequest('session/prompt', ctx => implementation.prompt(ctx.params, ctx.client))
+      .onNotification('session/cancel', ctx => implementation.cancel(ctx.params))
+      .connect(acp.ndJsonStream(outbound.writable, inbound.readable));
+    const client = acp.client({ name: 'atlasmind-test' })
+      .onNotification('session/update', ctx => { updates.push(ctx.params); })
+      .onRequest('session/request_permission', ctx => {
+        permissions.push(ctx.params);
+        return { outcome: { outcome: 'selected', optionId: 'reject-once' } };
+      })
+      .connect(acp.ndJsonStream(inbound.writable, outbound.readable));
+    try {
+      const initialized = await client.agent.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
+      expect(initialized).toMatchObject({ protocolVersion: 1, agentCapabilities: { loadSession: false, promptCapabilities: { embeddedContext: true } } });
+      const { sessionId } = await client.agent.request('session/new', { cwd: workspaceRoot, mcpServers: [] });
+      await expect(client.agent.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'Edit the file' }] }))
+        .resolves.toEqual({ stopReason: 'end_turn' });
+      expect(permissions).toHaveLength(1);
+      expect(updates).toContainEqual(expect.objectContaining({
+        sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Write refused' } },
+      }));
+      const pending = client.agent.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'Wait' }] });
+      await waiting;
+      await client.agent.notify('session/cancel', { sessionId });
+      await expect(pending).resolves.toEqual({ stopReason: 'cancelled' });
+    } finally {
+      client.close();
+      server.close();
+      await Promise.all([client.closed, server.closed]);
+    }
+  });
+
   it('advertises a stable ACP v1, stdio-safe capability surface', async () => {
     const runtime = createRuntime();
     const agent = new AtlasMindAcpAgent({
@@ -63,6 +122,67 @@ describe('AtlasMindAcpAgent', () => {
         version: '1.0.0',
       },
     });
+  });
+
+  it('answers as a Buzz persona through the scoped entry point, never the fixed default', async () => {
+    const runtime = createRuntime();
+    const processTaskInScope = vi.fn(async () => ({
+      id: 'task-1', agentId: 'backend-engineer', modelUsed: 'local/echo', response: 'Scoped answer',
+      costUsd: 0, inputTokens: 1, outputTokens: 1, durationMs: 1,
+    }));
+    runtime.orchestrator.processTaskInScope = processTaskInScope;
+    const workspaceRoot = path.resolve('C:/workspace');
+    const scope = {
+      personaId: 'am-engineer',
+      allowedAgentIds: ['backend-engineer', 'frontend-engineer'],
+      preferredAgentId: 'backend-engineer',
+      skillCeiling: { mode: 'member' as const },
+      hostDelivery: 'buzz-acp' as const,
+    };
+    const log = vi.fn();
+    const agent = new AtlasMindAcpAgent({ workspaceRoot, version: '1.0.0', runtime, personaScope: scope, log });
+    const { sessionId } = await agent.newSession({ cwd: workspaceRoot, mcpServers: [] } as any);
+    const { client } = createClient();
+
+    await expect(agent.prompt({ sessionId, prompt: [{ type: 'text', text: 'Fix the API.' }] } as any, client))
+      .resolves.toEqual({ stopReason: 'end_turn' });
+    expect(processTaskInScope).toHaveBeenCalledWith(
+      expect.objectContaining({ userMessage: 'Fix the API.' }),
+      scope,
+      expect.any(Function),
+      expect.any(Function),
+    );
+    expect(runtime.orchestrator.processTaskWithAgent).not.toHaveBeenCalled();
+    expect(runtime.agentRegistry.get).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith('Persona am-engineer: backend-engineer answered with local/echo.');
+  });
+
+  it('answers a persona verification check with a fixed line and no model, through the same reply path', async () => {
+    const runtime = createRuntime();
+    runtime.orchestrator.processTaskInScope = vi.fn();
+    const publish = vi.fn(async () => true);
+    const workspaceRoot = path.resolve('C:/workspace');
+    const scope = {
+      personaId: 'am-engineer',
+      allowedAgentIds: ['backend-engineer'],
+      preferredAgentId: 'backend-engineer',
+      skillCeiling: { mode: 'member' as const },
+      hostDelivery: 'buzz-acp' as const,
+    };
+    const fingerprint = 'ab'.repeat(32);
+    const agent = new AtlasMindAcpAgent({
+      workspaceRoot, version: '1.0.0', runtime, personaScope: scope, personaManifestFingerprint: fingerprint, replyPublisher: { publish },
+    });
+    const { sessionId } = await agent.newSession({ cwd: workspaceRoot, mcpServers: [] } as any);
+    const { client, updates } = createClient();
+    const nonce = '0123456789abcdef0123456789abcdef';
+    const prompt = ['[Context]', 'Scope: channel', '', '[Event]', `Event ID: ${'a'.repeat(64)}`, `Content: @AM Engineer atlasmind-verify am-engineer ${nonce}`].join('\n');
+
+    await expect(agent.prompt({ sessionId, prompt: [{ type: 'text', text: prompt }] } as any, client)).resolves.toEqual({ stopReason: 'end_turn' });
+    const line = `atlasmind-verified am-engineer ${nonce} manifest=${fingerprint.slice(0, 16)}`;
+    expect(runtime.orchestrator.processTaskInScope).not.toHaveBeenCalled();
+    expect(publish).toHaveBeenCalledWith(prompt, line, expect.anything());
+    expect(JSON.stringify(updates)).toContain(line);
   });
 
   it('rejects sessions whose cwd escapes the configured workspace', async () => {

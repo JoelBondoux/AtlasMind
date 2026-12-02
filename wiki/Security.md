@@ -1,9 +1,44 @@
 # Security
 
+Full-history secret scanning retains detection for new credentials. `.gitleaksignore` lists
+only exact historical findings (commit, path, rule, line) after source review. The 2026-11-03
+review covers invented test credentials, a public NIP-OA signature vector and a form identifier
+published through [Mistral's Privacy requests link](https://mistral.ai/contact/). No new file-wide
+or credential-pattern exclusions were added. A scanner exception is not a credential revocation.
+
+Document-maintenance intent selects tools within the existing eligibility ceiling; it grants no
+additional permission. Read-only limits and dry runs suppress edit enforcement, approvals still
+govern writes, and recovery to another model is withheld once side effects have started.
+
 ACP does not fall through from an unknown agent id to a different subscription. Failed agent
 probes are excluded individually. Runtime pins are local User configuration, and AtlasMind does
 not extract or copy desktop login tokens. The observed legacy Codex warning-plus-HTTP-error
 envelope is rejected despite an `end_turn` result; it cannot enter the successful-response cache.
+
+**ACP agents run only in a mode verified to ask.** Answering `session/request_permission` correctly
+protects nothing if the agent never sends one: codex-acp's default `agent` mode edited a file
+without asking, in a turn AtlasMind treated as completion-only (found by live test, 2026-10-27).
+`ACP_ASKING_MODES` declares the asking mode per agent, each verified by a refused write (and, for
+Codex, a refused command); the adapter sets and confirms it before every prompt, re-checks it on a
+reused session, and cancels a turn on a mode change. AtlasMind sets a `mode` value only from that
+table, so it can tighten a session and never loosen one. Residual risk: an agent not in the table
+(Gemini, Copilot, Qwen, or a custom command) is refused delegated execution but still runs as a
+completion source, with a one-time warning — if such an agent acts without asking, the gate does
+not see it.
+
+**A handed-over subtask cannot widen what it may touch.** Each approved edit must name its files, all
+inside the turn's folder, and is snapshotted before the approval is sent; the record of what changed
+comes from git, not from the agent, and an unmentioned change is listed as such. The prompt still
+passes the egress guard: the delegated call receives only the cleared request (`dispatch` on
+`dispatchGuardedCompletion`). A turn that may have changed files is never retried automatically.
+
+**A Buzz agent is answerable to a named person, and can be cut off.** An agent's event that carries a
+NIP-OA owner attestation is checked — the event's own id and signature, then the owner's signature —
+before AtlasMind shows it as *authorised by* anyone, and never as sent by the owner. Revoking an identity
+in AtlasMind drops its messages, and those of every agent it authorised, before they become work; the
+list is a union of every settings scope, so a repository cannot lift a revocation. AtlasMind holds no
+owner key and revokes nothing in Buzz: an archived identity can un-archive itself, so the relay owner
+removing it from the relay's members is what locks it out.
 
 Auto approvals use a separate no-tool reviewer. `approvalModes.ts` owns eligibility, payload/reply
 bounds, strict JSON validation and timeout fallback. A model may waive an eligible prompt, never a
@@ -11,6 +46,13 @@ denial; missing intent and withheld evidence ask. Bypass is an explicit session 
 untrusted-content approvals and non-waivable operations remain explicit. Mode revisions invalidate
 in-flight reviews; Ask revokes grants and restart resets them. Reviews use normal egress/privacy and
 daily-budget controls and record their cost. Workflow writes retain their pre-action audit record.
+
+The four session levels (Ask, Accept edits, Auto, Bypass) are a ladder checked by a property test. A
+lower level never asks about something a higher one let through, and the non-bypassable ceiling
+holds at every level, Bypass included. The level a session starts at, `atlasmind.approvals.startupMode`,
+is read from the **user** value only: a repository's `.vscode/settings.json` is text somebody else
+wrote, and a workspace value of `bypass` would hand every clone of it unattended approval. A workspace
+value is ignored and named in the output channel, and an untrusted workspace starts at Ask.
 
 **AtlasMind assumes everything could be hostile, and behaves accordingly.**
 
@@ -288,8 +330,16 @@ Autopilot and per-task bypass mean *stop asking me about this*. They do not mean
 about anything*. One category is beyond all of them: something that leaves your machine, changes
 something there, and cannot be undone from here — a `git push` to a protected branch, of a tag, with
 force, or without the branch named; deleting a remote branch; or any external tool AtlasMind cannot
-identify by name. An ordinary push of a named working branch is below the ceiling, and `terminal-run`
-refuses `git push` outright so the raw command cannot route around the grading.
+identify by name, or an HTTP request whose method can change the other end. An ordinary push of a
+named working branch is below the ceiling, and `terminal-run` refuses `git push` outright so the raw
+command cannot route around the grading.
+
+"Cannot identify" has to mean a tool AtlasMind did not write. Until v0.517.0, twenty-two **built-in**
+skills were not named by the classifier and reached the same fallback, so local reads such as
+`diagnostics` sat at the ceiling and asked under Autopilot. That made the ceiling look like noise, and
+noise trains people to click through it. Every built-in is now classified on purpose, and
+`tests/core/toolPolicy.test.ts` fails if one reaches the fallback. Among built-ins, only the push
+shapes and the HTTP write remain at the ceiling.
 
 Before v0.433.0 there was no such limit, and because Autopilot is offered as an answer to *any*
 approval dialog, one click on a harmless tool bought unattended approval of all three for the rest of
@@ -564,6 +614,24 @@ to, an MCP server you enabled, a lens endpoint you declared, a page a tool was a
 
 ---
 
+## Which tools chat may use
+
+A connected MCP server's tools are not offered to chat until you allow the server. The grant is a
+boundary you control: it is made only by you (a chip under a reply, **AtlasMind: Manage Chat Tool
+Access**, or the MCP panel), and a webview or command argument only *names* it — AtlasMind re-resolves
+the name against the servers and skills actually installed and accepts only a key the reply offered.
+
+- **Never in settings.** Grants live in VS Code workspace or global state, or in memory for one chat, so a
+  repository's `.vscode/settings.json` cannot grant itself a tool.
+- **Wider scopes are confirmed.** *This chat* applies at once; *This project* and *All projects* show a
+  modal naming the tools and saying that approval still applies.
+- **Admission only.** A grant adds a tool to what chat may *see*. Approval, the capability envelope,
+  persona ceilings, MCP tool pins (a changed tool is held again) and the untrusted-content gate still
+  apply to every call, and a tool you switched off or a disconnected server is never admitted by a
+  server grant.
+- **Suggestions are not a model's call.** The chips come from a published term table; a model cannot
+  grant, and a delegate agent never gains more than the intersection of the two agents' tools.
+
 ## Custom skills
 
 Anything you write or import is scanned before it can be enabled. `eval`, `new Function`,
@@ -652,6 +720,33 @@ An empty overlap **refuses** rather than running a tool-less delegate, because a
 anything still produces confident prose. Chains are capped at three deep, cycles are refused, and the
 answer comes back fenced as another agent's opinion rather than a verified result.
 
+**A Buzz persona is a boundary, not a label.** A persona's worker is chosen only from its members, may
+hand off only to them, and keeps only its own skills. Adding an agent to a team never widens what another
+member may do, and AM Oversight's ceiling lets every member only read. The team's definitions reach the
+Buzz-launched process in a manifest AtlasMind writes to its own storage. That process refuses a manifest
+someone edited, one inside your repository, or one written by a newer build, and stops rather than
+answering as a different agent. Nothing in the manifest or the persona file can hold a key: a file that
+tries is refused whole.
+
+A persona's manifest can name your ACP subscription agents so the persona has models to answer with. It
+copies how to *start* them, never how they sign in. A launch variable whose name looks like a credential,
+or whose value looks like a secret, stops the manifest being written; the message names the variable and
+never shows its value. In the persona those agents only answer: they get no permission to act, and every
+credential-shaped variable, including the Buzz key the persona was started with, is withheld from them.
+
+**AtlasMind writes one kind of file into Buzz, and only after you confirm.** Preparing a persona
+registers its harness, the command and arguments that start AtlasMind, in Buzz Desktop's own
+custom-harness folder, which Buzz documents for exactly this. The file carries no credential, and nothing
+touches Buzz's agent database. A harness AtlasMind did not register, or one Buzz cannot read, is never
+overwritten.
+
+**A persona's identity is proven, not assumed.** Copying a launch recipe records nothing. An identity is
+recorded as running a persona only after it answers a one-time check. AtlasMind verifies that answer's
+signature itself and requires the owner's signed authorisation of the key, so a person who types the answer
+line with their own key is refused. You confirm the owner key before anything is recorded. The record keeps
+public keys only, on your machine, and an answer from an older manifest, a late answer or a revoked identity
+is refused and named.
+
 ---
 
 ## Autonomous runs are contained
@@ -683,6 +778,29 @@ clear a confidence threshold, and behaviour-changing work needs passing verifica
 - **The promotion history is append-only**
 
 See [[Delivery]].
+
+---
+
+## Lending this computer to a CI job
+
+The local runner (Project Dashboard → Pipeline) runs one already-queued, reviewed GitHub job in a throwaway
+container with no host mount, no Docker socket, no secrets and every Linux capability dropped. Three
+settings on that path change what it trusts, so they are worth knowing:
+
+- **The runner never updates itself.** It registers with `--disableupdate`, so the job runs on the image
+  digest you pinned, not on a binary the runner downloaded at job time. Inspecting the runner warns when
+  the pin is behind GitHub's latest release; AtlasMind never bumps the digest for you.
+- **A TLS-inspection root is trusted only after it is verified.** `atlasmind.ci.localRunner.additionalCaFile`
+  and `additionalCaSha256` must name one public certificate whose SHA-256 matches, which is a self-signed,
+  in-date CA; a private key is refused. It reaches the container over stdin, never a mount. To install it
+  the container starts as root for that one step, then drops to the runner user with only `SETUID` and
+  `SETGID` added back and `no-new-privileges` still on. TLS verification is never switched off.
+- **Heavy work can queue.** `atlasmind.ci.gateQueue.lockPath` makes the runner take a machine-wide lock
+  before it starts. The lock is held by the extension, not mounted into the container, and a waiter takes
+  over an abandoned lock by its age only, never by a process id it cannot see.
+
+See `docs/local-ci-and-safe-runners.md` and, for a riskier profile whose jobs could control Docker, the
+design note `docs/design-docker-capable-runner-profile.md` (not implemented).
 
 ---
 
@@ -1020,7 +1138,10 @@ The reviewed-PR extension of this path is **manual and exact-SHA**, never a `pul
 trusted base branch owns `.atlasmind/local-ci.json`, the generated argv runner and the workflow; AtlasMind
 requires the two executable files to match its generator byte for byte. It refuses draft and fork PRs,
 shows the complete head SHA, re-reads the PR after approval, then identifies the newly dispatched run by
-its run id and input-derived title before the local runner may claim it. The workflow controller checkout
+its run id and input-derived title before the local runner may claim it. The only cancel it performs is of
+runs of that same workflow dispatched by hand on the trusted branch — listed to you and confirmed in a modal
+that names each — or of the one run it dispatched itself when its runner fails before claiming the job.
+Nothing else on GitHub is cancelled, and a dry run records the cancel instead. The workflow controller checkout
 uses the dispatch commit (`github.sha`), so a later base-branch push cannot replace the reviewed controller
 while a job waits. Inputs reach the validation shell through environment variables, and the candidate
 contract rejects shell executables.

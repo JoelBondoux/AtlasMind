@@ -19,6 +19,323 @@ Older entries below describe the software as it was at the time and are delibera
 
 ---
 
+## v0.528.2 -- Reviewed dependency updates
+
+Consolidated Dependabot updates for `@agentclientprotocol/sdk` (2.12.0), `ws` (8.23.1), and developer tooling (Node types, typescript-eslint, ESLint 10.16.0, Vitest 5.1.2, vsce 4.1.1, fast-check 4.11.0, jsdom 31.0.1).
+
+## v0.528.1 -- CODEOWNERS recognized in all supported locations
+
+Ownership evidence for the Project Score, branch review routing, and Director seeding now checks `.github/CODEOWNERS`, `CODEOWNERS`, and `docs/CODEOWNERS` in GitHub precedence order.
+
+## v0.528.0 -- A CI gate queue, a runner that never updates itself, a trusted proxy root (with arm64 support)
+
+Set `atlasmind.ci.gateQueue.lockPath` and the local runner waits for a machine-wide lock before it starts,
+holding it until its container exits; `media/bin/atlasmind-ci-gate.mjs` gives the same queue to any
+repository's self-hosted runner jobs and local gates. The runner registers with `--disableupdate`, pins
+runner 2.338.2 (covering both x64 and arm64 engines), and warns when GitHub has a newer release.
+`additionalCaFile` and `additionalCaSha256` trust a verified TLS-inspection root inside the container without
+a derived image.
+
+## v0.527.1 -- No model, no pretend answer
+
+When every model is switched off (all providers off, or every model behind a running LM Studio or Unsloth
+Studio switched off in AtlasMind), a chat turn used to be answered by the built-in `local/echo-1`
+placeholder, which repeated AtlasMind's own instructions back as if a model had written them. The turn now
+sends nothing and says which providers are switched off, which have every chat model switched off or list
+none, and which aren't set up or aren't responding. A fresh install is pointed at Model Providers rather
+than at a toggle. The Models view's provider summary reads **Not routable** when all of a provider's
+models are off, instead of "some child models are disabled".
+
+## v0.527.0 -- Far fewer approval prompts
+
+Twenty-two of AtlasMind's own tools asked for approval as if they were unknown external services, and
+neither Autopilot nor Bypass could silence them. Among them were diagnostics, framework detection,
+log reading and package scripts, so one "fix this" turn could raise around twenty cards. Every built-in
+tool is now classified on purpose. Local reads no longer ask. `npm-scripts` asks exactly what the same
+`npm run` through the terminal asks, and a test fails if a built-in ever falls back to the unknown-tool
+rule again.
+
+Approvals now come in four levels, and each one lets through everything the level before it does:
+
+- **Ask** follows `atlasmind.toolApprovalMode`.
+- **Accept edits** also lets through reads, file and memory changes in the workspace, and checks
+  (tests, lint, build, typecheck). Deleting still asks.
+- **Auto** adds a model reviewer for commits and package scripts.
+- **Bypass** lets everything through unless the agent reaches outside its task.
+
+Even under Bypass, AtlasMind asks before a change on another machine that can't be undone, and before
+any action that follows the agent reading untrusted content. Every ordinary card now offers **Allow all …
+for this task**, so one answer covers that kind of action until the task ends.
+`atlasmind.approvals.startupMode` sets the level each session starts at. It is read from your user
+settings only, and an untrusted workspace always starts at Ask.
+
+## v0.526.0 -- Chips to let chat use an installed tool
+
+A connected MCP server used to read "connected" while no chat agent could call it. Now, when a
+request could use one (or a custom or switched-off skill), the reply offers *This chat*, *This
+project* and *All projects* chips, `find-tool` names it instead of searching the internet, and the
+MCP tree and panel show each server's chat access. Grants live in VS Code state, never in settings,
+and every call still goes through approval.
+
+## v0.525.1 -- Windows roadmap sync line-ending fix
+
+Roadmap synchronization now ignores CRLF vs LF line-ending differences when checking `sync-state.json` for changes.
+
+## v0.525.0 -- Linked roadmap synchronization
+
+Review and reconcile Markdown roadmap edits and linked GitHub issue completion in either direction.
+Dashboard startup no longer proposes archived checklist rows as backlog items.
+
+---
+
+## v0.524.0 -- Plainer words, one local CI output channel
+
+"Where checks can run", "this computer, lent to one job", "GitHub's free minutes", "Proves Linux
+only". The reviewed-PR command and the dashboard runner now share the **AtlasMind Local CI** channel,
+with a Show output button on the card. The local CI guide opens with a two-routes table, and an
+exploratory charter for the Pipeline page is on record.
+
+---
+
+## v0.523.0 -- A ranked Needs-you card and a helped checkout
+
+The card at the top of Pipeline is the first item of a declared ranking — a blocked pull request
+this folder can run, one it cannot run yet, a dead runner, an old failure — absent when nothing
+needs you. Checking out the trusted branch is a confirmed button that refuses on a dirty tree.
+
+---
+
+## v0.522.0 -- Runners & rules in four sections
+
+What can run a check, where each kind goes, where opted-in workflows run this month, and how much
+of this computer CI may use — numbered, each with a one-line definition, the detail behind
+**Show advanced**.
+
+---
+
+## v0.521.0 -- Pipeline tiles and chips explain themselves
+
+Each tile carries a line saying what you do there; Rules becomes **Runners & rules**. The setup
+and free-minutes chips get a visible sentence each, and a runner card with remembered readings
+says "inspected yesterday" instead of "not-inspected".
+
+---
+
+## v0.520.0 -- The runner card names why the container died
+
+A declared rule table reads the last lines the runner printed: TLS interception by antivirus
+or a proxy, a full Docker disk, a missing image, a rejected registration token, a duplicate
+runner name, or unknown with the exit code. The card opens the guide, the image setting or the
+output, and never suggests turning certificate checking off.
+
+---
+
+## v0.519.0 -- Pull requests judged against the checks their base requires
+
+A required check nobody has posted is not in GitHub's rollup, so a pull request blocked on
+`AtlasMind/local-ci` read as green. The row now says "blocked · required check … not posted" and
+offers the reviewed-PR run; Pipeline opens with a strip of pull requests waiting for a check only
+this computer posts. A base branch GitHub would not answer for reads as not read, never as clear.
+
+---
+
+## v0.518.0 -- The Pipeline page knows where reviewed-PR local CI stands
+
+The reviewed-PR card reads the open folder — unpatched, disabled, patched but not ready, or
+ready — and its primary button is the step that would otherwise fail first. Rules lists the
+reviewed-PR route as its own executor beside the renamed **Lend this computer to
+trusted-branch pushes**, with a short explainer telling the two apart.
+
+---
+
+## v0.517.0 -- Reviewed-PR local CI says what is wrong and clears its own queue
+
+A missing contract names the open folder and the file it looked for; a disabled one says whether
+the patcher wrote it that way or somebody switched it off. Runs left waiting on GitHub are listed
+in plain words and can be cancelled after a confirmation that names each one. A runner that fails
+before claiming its job cancels the run it dispatched and publishes an error status.
+
+---
+
+## v0.516.9 -- Gated, scheduled Marketplace publishing
+
+A release is published only after the release gate passes: full local CI, the security suite,
+npm audit, a secret scan of the packaged VSIX and an install-and-activate smoke test. Two
+windows a day (10:30 and 22:00 UK) publish the newest release that passes, at most two a day.
+A tag push no longer publishes on its own.
+
+---
+
+## v0.516.8 -- Published baseline refreshed
+
+The README and maintained product facts now name v0.516.7 as the last Marketplace publication,
+after the tag-triggered workflow successfully published the reviewed dependency and security fixes.
+
+---
+
+## v0.516.7 -- Historical secret-scan findings reviewed
+
+The follow-up review also accepts PR #276's ESLint 10.14.0 rule and dependency fixes.
+
+Full-history scans now recognize 22 exact historical findings that were checked against the
+original source: synthetic test values, a public signature vector and a publicly linked form
+identifier. Exceptions pin the commit, path, rule and line rather than disabling a file or pattern.
+
+---
+
+## v0.516.6 -- Reviewed dependency updates
+
+Eight dependency PRs are consolidated on develop: database drivers, WebSocket runtime/types,
+MCP and ACP SDKs, developer tooling, pinned Actions and security overrides. ACP retains stable
+protocol v1, verified through JSON transport for replies, denied writes and cancellation.
+Dependabot uses the existing dependencies label to avoid errors from missing labels.
+The production npm audit snapshot contains no findings; development audit findings remain.
+
+---
+
+## v0.516.5 -- Published baseline refreshed
+
+The README and maintained product facts now name v0.516.4 as the last Marketplace publication,
+after the tag-triggered workflow successfully published the roadmap/document execution fixes.
+
+---
+
+## v0.516.4 -- Carry document maintenance through to edits
+
+Roadmap cleanup and document reconciliation select editing tools. Repeated inspection leads into
+applying the requested change. A model that only proposes a fix is retried and may hand the work to
+a stronger model before side effects; an unfinished edit is reported explicitly in chat and project
+results. Read-only requests, dry runs and approval gates remain in force.
+
+Transcription and the dedicated Copilot dictation cleanup model cannot enter coding routing through
+stale capability metadata or agent pins. Invalid-model errors name the rejected identifiers rather
+than suggesting an endpoint outage.
+
+---
+
+## v0.516.3 -- Published baseline refreshed
+
+The README now names v0.516.2 as the last Marketplace publication.
+
+---
+
+## v0.516.2 -- Buzz harness folder on every platform
+
+The folder AtlasMind writes a Buzz persona's harness into is now worked out with the target platform's own
+path rules, so it is found the same way whichever operating system computes it.
+
+---
+
+## v0.516.1 -- Project Memory protections, tightened
+
+Open contradictions are checked for credentials before Atlas quotes them in its own chat context. Pages
+listed under *Maintained Pages* are now protected on every import write, including the freshness report
+and generated agent pages. **Align all instruction sets** keeps a custom `atlasmind.ssotPath` instead of
+pointing agents back at `project_memory/`.
+
+---
+
+## v0.516.0 -- Every agent keeps Project Memory current
+
+AtlasMind's memory agent only runs on AtlasMind chat turns, so work done in other tools never reached
+Project Memory unless that agent wrote it. After an import, AtlasMind now writes a **Project Memory is the
+source of truth** rule into every agent instruction file: read memory before code for a simple check,
+update the page in the same change as the fact, and write back anything you had to look up. Pages you
+maintain, listed under *Maintained Pages* in `project_soul.md` or written without an import footer, are
+never overwritten by import. New projects get a `domain/product-facts.md` page. A contradiction between
+memory, docs and code is fixed in the same change when that is clear and in scope; otherwise it goes in
+`operations/contradictions.md`, and AtlasMind shows the open ones at start-up, in the freshness report and
+in Atlas's chat context until they are ticked. The freshness report lists
+edited imports that have fallen behind their sources, with the version they were generated at.
+
+---
+
+## v0.515.0 -- AtlasMind registers the Buzz harness for you
+
+Some Buzz Desktop 0.5 builds have nowhere to type a command or arguments: the agent editor offers only
+*Agent harness*, *ACP command*, *LLM provider* and *Model*. Buzz does load harnesses from JSON files in
+its own `custom_harnesses` folder, so **AtlasMind: Prepare Buzz Persona Deployment** now writes the
+persona's harness there after you confirm. The harness holds the launch command and arguments, no
+credentials. You pick it under **Agent harness**, type any Model and set Parallelism to 1. A harness
+AtlasMind did not register is never overwritten.
+
+---
+
+## v0.514.1 -- Buzz setup steps that match Buzz
+
+The recipe AtlasMind copies for Buzz described fields from an older Buzz Desktop. It now follows 0.5's
+agent editor, read from Buzz's own source: **Agent harness → Add custom harness…**, a Name, a Command,
+one Argument per row, and Env vars. Each persona gets its own harness. Buzz still asks for a Model, so
+type any value: Buzz only sends a model to an agent that offers model choices, and AtlasMind picks its own.
+
+---
+
+## v0.514.0 -- Know which Buzz identity runs each persona
+
+**AtlasMind: Verify Buzz Persona Deployment** copies a one-time check to post in a Buzz channel AtlasMind
+watches. The persona answers it with a fixed line and no model. AtlasMind verifies the answer's signature
+itself and requires its owner's NIP-OA authorisation, so somebody typing the answer with their own key is
+refused. You then confirm the owner key before the identity is recorded, on this machine only. An answer
+from an older manifest, a late answer, and a revoked identity are each refused and named. The Director
+page gains a *Buzz agents* card: each persona's lead, team size, ceiling and state, the suggestions not yet
+accepted, and the three persona commands. Personas stay mention-only; the card says why channel default
+routing is not offered yet.
+
+---
+
+## v0.513.0 -- A Buzz persona answers from your subscriptions
+
+The process Buzz launches for a persona had no way to reach the Claude or Codex subscriptions you use in
+the editor, so a subscription-only persona started and had nothing to answer with. Its manifest now
+carries your ACP agents' launch settings (command, arguments, declared launch variables), never a sign-in.
+The persona answers through the same agents the editor routes to, as completion sources only. A launch
+variable that looks like a credential refuses the manifest and is named, and its value is never shown.
+Models are discovered on the first message, not at start-up. The Buzz recipe now uses Buzz Desktop's own
+field names (Provider → Custom command, Agent command, Agent runtime args, Parallelism) and asks for one
+copy instead of Buzz's default ten.
+
+---
+
+## v0.512.0 -- One Buzz identity, a team behind it
+
+**AtlasMind: Recommend Buzz Personas** suggests teams such as AM Engineer and AM Oversight from your
+enabled agents, using a published rule table, and shows why each agent is in each team. A saved
+persona answers in Buzz as one identity, but chooses its worker only from its members. It never hands
+off outside them and never gives a member more authority than its own; AM Oversight only reads.
+**AtlasMind: Prepare Buzz Persona Deployment** writes the launch recipe. Creating the identity in Buzz
+stays your step.
+
+## v0.511.0 -- Know who authorised a Buzz agent, and cut one off
+
+When a Buzz agent's message carries its owner's attestation, AtlasMind checks it, and shows the agent as
+*authorised by* that person. **AtlasMind: Revoke a Buzz Identity** stops a person's or an agent's
+messages from becoming work, including messages from any agent a revoked person authorised, and shows
+the owner the Buzz-side command to run. A repository can add a revocation and can never lift yours.
+
+## v0.510.0 -- Hand a step to Codex or Claude, and keep the record
+
+With ACP tools on, a step routed to a subscription agent is handed over whole: the agent works in the
+step's own folder, each file it edits is snapshotted before AtlasMind approves the edit, and the files
+it changed are read from git afterwards rather than taken from its description. The Project Run Center
+shows what changed, what the agent did not mention, what has no rollback point, and the agent's plan.
+Codex's approval prompts now name the files, and a step an agent has already acted on is never
+retried automatically.
+
+## v0.509.3 -- ACP agents ask before they act
+
+Codex's default ACP mode edited files and ran commands without asking, so AtlasMind's approval gate
+never saw them, even with ACP tools off. Every Claude and Codex session now runs in the agent's
+verified asking mode, re-checked before each turn; an agent that switches mode mid-turn has the turn
+cancelled, and an agent with no verified asking mode cannot be given tools. A named model
+(`acp/claude@haiku`) now runs as that model after the probe cache expires, a model your plan refuses
+is dropped after the first refusal, Codex's startup warnings stay out of answers, and a stale
+`CODEX_PATH` is reported as a settings problem. The Buzz outbound smoke test now passes against a
+real relay with both buzz CLI 0.4.26 and the CLI shipped with Buzz Desktop 0.5.28.
+
+## v0.509.1 -- Published baseline refreshed
+
+The README now names v0.509.0 as the last Marketplace publication.
+
 ## v0.509.0 -- CI runner switch and panels that stay open
 
 Workflows that opt in read the `ATLASMIND_CI_RUNNER` repository variable in `runs-on`. AtlasMind

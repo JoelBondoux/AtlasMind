@@ -1,10 +1,28 @@
 # Model Routing
 
+Transcription IDs with `transcribe` or `transcription` name segments and the exact Copilot dictation
+cleanup model are excluded from chat/coding routes, including cached capability claims and agent
+pins. Conversational Voxtral models remain eligible. Unapplied editing work can hand over to another
+eligible model before side effects, within the existing attempt budget. A provider's invalid-model
+response is reported as rejection of the requested identifier, rather than an endpoint outage.
+
 ACP adapters can bundle a different CLI from a working desktop app. Keep agent commands and
 runtime pins in User settings; a workspace array shadows that list. An agent's `env.CODEX_PATH`
 pins a known Codex executable, and `env.CLAUDE_CODE_EXECUTABLE` pins Claude. Recheck versioned
 paths after app updates. Claude's Windows app login does not prove its standalone CLI is signed
 in; use that CLI's official sign-in flow. Verify a real reply, not just discovery.
+
+Prefer Codex Desktop's stable `…\Programs\OpenAI\Codex\bin\codex.exe` over a versioned path: a
+`CODEX_PATH` that no longer exists is reported as a settings problem, and on Windows the path is
+passed with forward slashes because codex-acp drops backslashes. Every ACP session is put into the
+agent's verified asking mode before any prompt (`read-only` for Codex, `default` for Claude), so
+edits and commands always reach AtlasMind's approval gate. `acp/<agent>@<model>` is honoured even
+after the probe cache expires; a model the plan refuses is remembered, refused at once next time and
+withdrawn from discovery. Codex's startup warnings go to the output channel, not into the answer.
+
+With tools enabled, a step routed to Codex or Claude is handed over whole: the agent works in the
+step's folder, every edit asks and is snapshotted before AtlasMind says yes, and the files it changed
+are read from git afterwards. Codex's approval prompts now name the files, which its own request leaves out.
 
 A failed probe excludes that agent's rows even when a sibling keeps ACP healthy. Unknown agent
 ids are refused. The observed legacy Codex warning-plus-JSON HTTP error fails the turn despite
@@ -98,6 +116,10 @@ Switch on `atlasmind.acp.toolsEnabled` (**Let subscription agents act**) and the
 tool-backed work, where it uses its *own* tools and each operation is logged. Ordinary completions stay
 isolated even with that on.
 
+**A Buzz persona uses the same agents.** The process Buzz starts for a persona can't read your settings,
+so the persona's manifest carries the agents' launch commands, never their sign-ins. There they only answer;
+they never act.
+
 **The agent list is read from a pinned copy of the official registry, not fetched live.** A launch
 command that arrived over the network and was then executed would be remote code execution with extra
 steps.
@@ -178,6 +200,21 @@ attempt timed out, it says so plainly: nothing reported a fault, so this is an e
 answering or an agent that isn't signed in, not a model that's unsuitable. If the failures don't agree, it
 gives you the list and stops there, because guessing at a single cause when there were several sends you
 to the wrong fix.
+
+**When there is nothing to pick from, it says what is switched off.** If every model you have is switched
+off in the Models view (or nothing has been set up yet), AtlasMind sends nothing and tells you why: which
+providers are switched off, which are on but have every chat model switched off, which list no chat models,
+and how many aren't set up or aren't responding. For example: *"No model is available to route this turn
+to, so nothing was sent. 7 of 24 providers are switched off (ACP Agents (subscription), Anthropic, …);
+Google, DeepSeek, Local Model are on but have every chat model switched off."* Before 0.509.2 such a turn
+was answered by the built-in `local/echo-1` placeholder, which repeats the last message it was given, so
+you saw AtlasMind's own instructions presented as a reply. If models *are* available and this particular
+request ruled them all out, you're told that instead, since the fix is different: a budget or speed
+setting, a capability the task needs, or the models an agent is pinned to.
+
+Having a local runtime running is not the same as having its models switched on. A provider summary in the
+Models view that reads **Not routable** means all its models are switched off in AtlasMind, however many
+LM Studio, Ollama or Unsloth Studio is serving.
 
 ---
 

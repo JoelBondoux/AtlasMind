@@ -1,17 +1,57 @@
 # Agents & Skills
 
+Full-history secret scanning uses exact finding exceptions after review, separately from tool
+approvals and runtime redaction. The 2026-11-03 exceptions cover historical synthetic/public data;
+they grant no agent permission and leave future credentials detectable. See
+[Security](../wiki/Security.md) and `.gitleaksignore` for the evidence and original fingerprints.
+
+Requests to tidy a roadmap/backlog or reconcile a document select workspace reading and editing
+skills. The exploration nudge asks for the requested edit rather than a proposed fix; if no edit is
+recorded after bounded recovery, chat and project results say so explicitly. These are selection
+and completion checks: the agent's eligibility pool, turn restrictions, TDD policy, dry-run behavior
+and approval gates still govern every call. A file read establishing that no changes are needed
+may finish as a no-op.
+
 ACP agent selection requires the configured id to match exactly; removing an agent cannot send
 its pinned tasks to the first remaining subscription. Failed probes are excluded per agent,
 while a successful session-open probe still requires a real reply check to establish usability.
 Local CLI runtime pins and sign-in checks are described in
 [Model Routing](model-routing.md#acp-runtime-and-sign-in-checks).
 
-**Ask / Auto / Bypass** are session approval modes, selected from Workflow, chat, the status bar or
-**AtlasMind: Set Approval Mode**. Ask uses the configured policy; Auto reviews eligible requests in
-a separate tool-free model call; Bypass retains the eligible grant previously called Autopilot.
-Uncertain reviews ask, model usage is recorded, and explicit-only cards, provenance escalation,
-terminal-write denials, sandbox requirements and dry run remain enforced. Ask revokes grants and
-restart resets the mode. Workflow rules are in [the canonical specification](guided-github-workflow.md#session-approval-modes).
+Delegated ACP execution is only offered by an agent with a verified asking mode
+(`ACP_ASKING_MODES` in `src/providers/acpPermission.ts`). Every session is put into that mode
+before any prompt, so the agent's edits and commands arrive as `session/request_permission` and
+reach AtlasMind's approval policy; a session that cannot be confirmed in it is refused, and a turn
+is cancelled if the agent changes mode. Verified on 2026-10-27: claude-agent-acp 0.63.0 (`default`)
+and codex-acp 1.1.7 (`read-only`) each asked before a write, and Codex before a command, in both
+the approve and refuse directions.
+
+A turn routed to an ACP model with delegated execution is **handed over whole** rather than sent as a
+completion (`runDelegatedRound` in the Orchestrator, `src/core/acpDelegation.ts`). The agent works with
+its own tools in the subtask's worktree when it has one; the send still goes through
+`completeWithRetry` → `dispatchGuardedCompletion`, whose new `dispatch` input lets the delegated call
+send only what the egress guard cleared. AtlasMind reads the working tree with `git status --porcelain`
+and `git hash-object` before and after (constant commands, paths on stdin), checkpoints the files each
+approved edit names *before* the approval is sent (`AcpTurnObserver.beforeApprove` →
+`writeCheckpointHook` with `acp-delegated-edit`), and refuses an edit that names no file or a file
+outside the turn's folder. The result carries a `DelegatedExecutionRecord` on its artifacts: changed
+files from git (or `unverified` with the reason), changes the agent did not report, changes with no
+rollback point, the checkpoint id and the agent's last plan. Delegated turns in one working tree are
+serialised, and a subtask an agent has acted on is never retried automatically.
+
+**Ask / Accept edits / Auto / Bypass** are session approval levels, selected from Workflow, chat, the
+status bar or **AtlasMind: Set Approval Mode**, and declared once as `SESSION_APPROVAL_LEVELS` in
+`approvalModes.ts`. They are a ladder, and a property test holds it: each level lets through
+everything the one before it does. Ask uses the configured policy. Accept edits adds
+`ACCEPT_EDITS_CATEGORIES` (`read`, `git-read`, `workspace-write`, `terminal-read`), except deletions
+(`file-delete`, `memory-delete`, `git-worktree`) and any workspace write whose tool is not named.
+Auto adds a separate tool-free reviewer for commits, package scripts and formatter runs. Bypass
+retains the grant previously called Autopilot. `sessionModeWaives` is the one decision, called from
+`ToolApprovalManager.shouldBypass` after the ceiling check. What no level waives is declared as
+`OUT_OF_SCOPE_RULES`: workspace containment, the ceiling, fresh approvals after untrusted content,
+switched-off capabilities and explicit-only actions. Uncertain reviews ask and model usage is
+recorded. Ask revokes grants, and a session starts at `approvals.startupMode` (user value only, Ask in
+an untrusted workspace). Workflow rules are in [the canonical specification](guided-github-workflow.md#session-approval-modes).
 
 ## Agents
 
@@ -488,7 +528,11 @@ type SkillHandler = (
 
 AtlasMind now also computes lightweight natural-language routing hints for MCP-backed skills. That means a third-party tool such as `git_commit` can advertise cues like “commit”, “git commit”, or “save changes” to the orchestrator instead of relying only on the raw tool identifier. When multiple tools look similarly plausible for a prompt, Atlas nudges the model to ask a short clarification question rather than guessing.
 
-Risky built-in skills are also filtered by a tool-approval policy before execution. AtlasMind classifies each invocation as readonly, workspace-write, terminal-read, terminal-write, git-read, or git-write, then consults the configured approval mode before allowing the tool to run.
+Risky built-in skills are also filtered by a tool-approval policy before execution. AtlasMind classifies each invocation as readonly, workspace-write, terminal-read, terminal-write, git-read, git-write, network-read or network, then consults the configured approval mode before allowing the tool to run.
+
+**Every built-in skill is classified by name** in `classifyBuiltinToolInvocation`, which returns `undefined` for a name AtlasMind does not ship; only then does the name-based fallback run. The split exists because twenty-two built-ins were not named and reached the fallback, whose answer for a name with no read verb is `network`/`high`, the ceiling. Local reads (`diagnostics`, `framework-detect`, `log-file-tail`, …) therefore asked under Autopilot as though they were unidentified external writes. `tests/core/toolPolicy.test.ts` walks every registered built-in through it and fails on `undefined`. It also checks that the dry run's `local-read` rows grade as reads here, and that a dedicated skill grades exactly as the raw command it replaces (`npm-scripts run X` ≡ `terminal-run npm run X`). Reads that leave the machine (`web-fetch`, `exa-search`, `discover-resources`, `simple-browser`, `http-request` with GET/HEAD/OPTIONS) are `network-read`. An `http-request` with any other method stays at the ceiling. Starting or evaluating in a debug session runs code and is `terminal-write`.
+
+Each ordinary card offers **Allow all … for this task** (`allow-category`), which calls `ToolApprovalManager.bypassCategory` for the card's task and category and settles the matching cards already waiting. It is not offered on a ceiling card, it is refused on a card whose `allowedDecisions` do not list it, and it is cleared with the task.
 
 Two ceilings sit outside that mode, and the order matters. `atlasmind.allowTerminalWrite` (default off) refuses `terminal-write` and is evaluated **before** any bypass, so Autopilot cannot convert it into a permission. `NEVER_BYPASSABLE_TOOLS` (`toolPolicy.ts`) is the second: `ToolApprovalManager.shouldBypass` consults it first and returns `false` regardless of Autopilot, whole-task bypass or a per-category bypass. It holds exactly one pair — `network` at `high` risk — which covers a `git-push` that is not provably ordinary (protected, `staging` or `development` branch, a tag, force, an unnamed branch, or a remote given as a URL; `classifyGitPushInvocation` grades a named working branch `network`/`medium`, which Autopilot may waive, and `terminal-run` refuses `git push` so the raw command cannot bypass that grading), deleting a remote branch, and any external tool the classifier could not identify, since an unrecognised name grades `network`/`high` on the name alone. Before this existed, `shouldBypass` returned `true` for every category once Autopilot was on, and Autopilot is offered as an answer to any approval dialog, so one click on a low-risk tool bought all three unattended for the session. The ceiling is deliberately narrow rather than covering every `high`: prompting on ordinary file writes is the friction that gets a gate switched off wholesale, which protects nothing. `toolBypassCeiling()` returns the reason rather than a boolean, so a dialog reappearing after Autopilot was enabled can explain itself.
 
@@ -562,6 +606,7 @@ The execution path is intentionally split so extending AtlasMind does not requir
 - `Orchestrator` owns model routing, tool-loop execution, retries, failover, and final task results.
 - `ProjectRunHistory` persists reviewable run telemetry for autonomous workflows.
 - `ToolWebhookDispatcher` emits external audit events without becoming a hard dependency of the core tool loop.
+- `ToolGrantStore` (`src/core/toolGrants.ts`) holds a person's chat tool grants; the Orchestrator gets a read-only `ToolGrantProvider` and cannot write one.
 
 That separation is the current answer to scaling the number of agents and tools: operational metadata and extension points stay in their own services, while orchestration only composes them.
 
@@ -659,7 +704,19 @@ Under `atlasmind.sandbox.mode = require` (0.500.0), the skill context's `runComm
 - **Git integration flows select the write tools as a set.** Merging, rebasing, cherry-picking and promoting are one task ending in a published change, and per-word selection produced incoherent bundles: "merge to main then publish" contains neither `commit` nor `push`, so it received the tools that describe a repository and none of the tools that change one. `commit` and `push` keep their own per-word rules, so asking about a commit does not hand over the ability to publish one.
 - **A promotion into a protected branch is a pull request, and the turn is told so.** When a message pairs a promotion or integration verb with `main`, `master`, `production`, `prod` or `stable` (`isProtectedBranchPromotionRequest`), the turn also receives `terminal-run` — `gh` lives behind it, and without it the only route left is a local merge — and `PROTECTED_PROMOTION_HINT` joins the system prompt: open a pull request, never merge, commit or push to the protected branch locally, tag only after the pull request has merged, and stop at a blocker rather than improvise around it. The planner already carried this rule; a single chat turn never saw it, which is how "promote staging to main and publish" merged into `main` locally and stalled at the tag.
 - **An escalating turn widens its selection once**, up to 18 tools, within the same eligibility pool. A thin answer is often a model that was never given the tool it needed, and re-routing to a stronger model does not fix that.
-- `SkillsRegistry.getSkillsForAgent(agent)` resolves the enabled eligibility pool. `selectTaskScopedSkills()` performs the per-turn narrowing before model capability routing and schema construction.
+- `SkillsRegistry.getSkillsForAgent(agent, grants?)` resolves the enabled eligibility pool. `selectTaskScopedSkills()` performs the per-turn narrowing before model capability routing and schema construction.
+- **Chat tool grants extend the pool, and only the pool.** The empty-list rule above stays true: an agent's own `skills` still admit built-ins only. A person can additionally grant a connected MCP server or a single skill to a chat; the optional `grants` argument adds those to the eligible pool for that turn. See *Chat tool grants* below.
+
+### Chat tool grants (`src/core/toolGrants.ts`)
+
+Every built-in agent is `task-scoped` with no pinned skills, so a connected MCP server could show `connected • 14 tools` in the sidebar while no chat agent could call any of them. A **grant** is a person's decision to let chat use one installed tool source. Rules:
+
+- **Two kinds of key**: `mcp-server:<serverId>` (all of a server's tools, listed under the server — one MCP tool is only ever granted through its server) and `skill:<skillId>` (a custom skill, or a skill the user switched off).
+- **Three scopes**: *This chat* (`session` — in memory, per conversation; ends when VS Code reloads or the chat is deleted), *This project* (`project` — VS Code `workspaceState`, key `atlasmind.toolGrants.project`) and *All projects* (`global` — `globalState`, key `atlasmind.toolGrants.global`). Grants are **never stored in settings**, so a repository's `.vscode/settings.json` cannot grant itself a tool. `ToolGrantStore` refuses to overwrite a stored document written by a newer version and holds at most 200 grants per scope.
+- **A grant is a person's act, never inferred.** It comes from a chip under a chat reply, the `@atlas` button, **AtlasMind: Manage Chat Tool Access**, or the MCP Servers panel. A model cannot grant. Webview and command arguments name a grant key and a scope, never describe one: the host re-resolves the key against the live MCP and skills registries (`resolveToolGrantSubject`) and, for a chip, accepts only a key that reply itself offered. *This chat* applies with no dialog; *This project* and *All projects* show a modal naming the tools, saying approval still applies and that the grant is stored on this machine, not in the repository.
+- **Admission only.** `getSkillsForAgent(agent, grants)` adds granted skills to the eligible pool and nothing more. A server grant never re-admits an MCP tool the user switched off — a grant naming that one skill does. A suspended (disconnected) skill is never admitted. The turn's capability envelope, persona ceilings, the 24-schema ceiling, tool policy, approval, MCP tool pins (a changed tool is held again) and the provenance/taint gate all still apply to a granted tool exactly as to any other. Agent handoff resolves the delegate's pool under the *caller's* grants, and the intersection rule is unchanged.
+- **Inactive tools are listed, and the chips are suggested without a model.** `collectInactiveTools` finds installed tools the agent cannot use: MCP tools grouped under their server, custom non-built-in skills, and skills the user switched off — never suspended ones, and never a built-in an allowlist agent left out. `suggestToolGrants` uses a published term table: a server or skill the request names is always offered; otherwise a tool whose name matches a distinctive word is. One generic word (list, get, status) alone suggests nothing, a match already covered by a tool in the pool is suppressed ("commit and push" does not offer a Git MCP server because built-in `git-commit` covers it), and at most three chips appear. Suggestions are not computed on sub-tasks or Change Story turns, nor when `atlasmind.toolGrants.suggestInChat` is off.
+- **Chat surfaces.** Under a reply each suggestion reads "<label> is connected but not enabled for chat (N tools). Enable for:" with *This chat* / *This project* / *All projects* chips, and "✓ … is enabled for …" once granted. The native `@atlas` chat shows one "Enable <label> for chat…" button per suggestion. The MCP Servers tree description reads `connected • 14 tools • chat: off` (or `chat: this project`, …), and each server card in the MCP Servers panel has a *Chat access* row with *Allow in this project*, *Allow in all projects* and *Turn off*.
 
 ### Enable / Disable
 
@@ -855,6 +912,8 @@ AtlasMind can connect to any [Model Context Protocol](https://modelcontextprotoc
 **Skill ID pattern**: `mcp:<serverId>:<toolName>`  
 **Source field**: `mcp://<serverId>/<toolName>`
 
+**Chat access.** Registered is not the same as usable in chat: a built-in agent's `task-scoped` policy with no pinned skills admits built-in skills only, so a connected server's tools reach chat only after a person allows the server — for one chat, this project or all projects — through a reply chip, **AtlasMind: Manage Chat Tool Access** (also the inline action on a server in the MCP Servers tree) or the *Chat access* row on the MCP Servers panel card (`setChatAccess`: `project`, `global` or `off`). See *Chat tool grants* above; pins, approval and the taint gate still apply to every call.
+
 MCP skills are registered in `SkillsRegistry` when a server connects, but **only the tools the pin rules allow** (`src/mcp/mcpToolPins.ts`). They can be individually disabled from the Skills view. A disconnect **suspends** a server's skills rather than disabling them: `SkillsRegistry.suspend` is kept apart from the user's `disable`, is never persisted (`getDisabledIds` returns only what the user disabled), and is lifted by `resume` when the server reconnects — for the tools the pin rules registered, and without touching a skill the user disabled themselves, before the disconnect or while the server was away. A held tool's skill is unregistered, so a reconnect has nothing to switch back on. Enabling a suspended skill by hand lifts the suspension, as enabling a disabled one always did.
 
 **Tool pinning and description scanning.** Enabling a server is trust in that server as it is now. It is not trust in whatever it lists later. Every tool is pinned when it is first approved: a SHA-256 of its raw description and of its canonical (key-sorted) input schema, kept with the approved text. On each connect, `PIN_RULES` decides each tool, first match wins:
@@ -959,6 +1018,25 @@ the agent, gathers SSOT memory, routes the model, resolves skills, and applies
 its tool policy. The client does not choose an AtlasMind specialist merely by
 naming a Buzz identity or Director contact.
 
+Inbound Buzz work reaches a bound agent only if its author is still trusted: an item from an identity
+revoked in `atlasmind.buzz.revokedIdentities`, or from an agent whose verified NIP-OA owner is revoked,
+is dropped before any binding is consulted, and a binding to a revoked identity is reported as having
+no effect (`src/core/buzzRevocation.ts`).
+
+**Buzz personas.** Started with `--buzz-persona-manifest`, the ACP endpoint answers as one persona and
+selects with `Orchestrator.processTaskInScope` instead of the fixed default. The persona's members are
+the only agents it may select, and the scoring is otherwise unchanged. A request no member matches goes
+to the persona's lead, nobody is synthesised, and no member at all refuses the turn. Handoffs follow the
+same rule: a worker may hand off only to another member, and the delegate inherits the scope. Skills
+are the member's own, never the union of the team's. An `allowlist` ceiling intersects them, and a
+`read-only` ceiling applies the read-only turn envelope to every member. When the host publishes the
+Buzz reply, Buzz send tools are withheld from every worker. Which agents form which team is suggested
+from a declared rule table (`src/core/buzzAgentRecommendations.ts`). Read-only advisors stay in
+AM Oversight alone, so oversight keeps its independence. The persona's models come from the ACP agents its
+manifest names (answer-only, discovered on the first prompt), or from `ATLASMIND_PROVIDER_*` variables
+when none are configured. A persona's identity is recorded only after it answers a signed, owner-attested
+check (**AtlasMind: Verify Buzz Persona Deployment**); the check is answered without a model.
+
 The endpoint is local stdio only. It accepts text and text-bearing embedded
 resources, retains at most 80,000 characters of session history, streams
 `agent_message_chunk` updates, and propagates `session/cancel` through the task's
@@ -972,8 +1050,8 @@ options. A client response naming `allow_always`, a missing prompt context, or
 a failed permission request denies. Client-declared MCP commands are ignored
 rather than spawned.
 
-Buzz uses this endpoint as a **Custom command** behind its own `buzz-acp`
-harness. The Director's Person/channel record remains contact and inbound-work
+Buzz uses this endpoint as a **custom harness** (Buzz Desktop 0.5: *Agent harness → Add custom
+harness…*) behind its own `buzz-acp`. The Director's Person/channel record remains contact and inbound-work
 routing metadata; it neither creates nor starts that managed agent. The
 workspace-specific recipe from **AtlasMind: Copy Buzz ACP Agent Setup** supplies
 the executable and arguments, while AtlasMind continues to own model selection.
@@ -1102,7 +1180,14 @@ Four rules, in `src/core/toolDiscovery.ts`:
 
 - **Discovery grants nothing.** It searches the agent's *eligible* pool, never the registry, so a skill
   the agent may not use is not nameable — otherwise the model plans around one it can never call. Every
-  authorization gate still applies at invocation.
+  authorization gate still applies at invocation. Skills a person granted to the chat (see *Chat tool
+  grants*) are part of the eligible pool.
+- **Installed but not enabled is named, not hidden.** When inactive tools exist `find-tool` is offered,
+  and every call names installed-but-inactive matches: after weak local matches it adds "Also installed
+  but not enabled for chat"; on a full local miss it returns "Installed but not enabled for chat…" with
+  an instruction not to tell the user the capability is missing, and **skips the Resource Discovery
+  internet search** — an installed tool beats the internet. It names them so the reply's enable chips
+  make sense; it still enables nothing.
 - **Already-sent tools are excluded**, or the model rediscovers what it holds and searches again.
 - **A miss is final for the installed pool and says so**, rather than reading like an error and inviting a
   reworded retry against an unchanged pool. What happens next is the fall-through below.

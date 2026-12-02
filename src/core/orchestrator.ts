@@ -1,4 +1,4 @@
-import type { AgentDefinition, ArdDiscoveredResource, ProvenanceSource, TurnProvenance, UntrustedEscalationScope, BudgetMode, ProjectTestingConfig, DataPrivacyMatch, MemoryEntry, ModelCapability, ModelStruggleKind, OrchestratorConfig, OrchestratorHooks, PricingModel, ProjectPlan, ProjectProgressUpdate, ProjectResult, ProviderId, ReasoningDirective, ReasoningLevel, RoutingConstraints, SkillDefinition, SkillExecutionContext, SubTask, SubTaskExecutionArtifacts, SubTaskResult, SubTaskStatus, TaskModelAttempt, TaskProfile, TaskRequest, TaskResult, TestingMethodologyId, ToolApprovalAudit, ToolExecutionArtifact } from '../types.js';
+import type { AgentDefinition, ArdDiscoveredResource, DelegatedExecutionRecord, PersonaScope, ProvenanceSource, TurnProvenance, UntrustedEscalationScope, BudgetMode, ProjectTestingConfig, DataPrivacyMatch, MemoryEntry, ModelCapability, ModelStruggleKind, OrchestratorConfig, OrchestratorHooks, PricingModel, ProjectPlan, ProjectProgressUpdate, ProjectResult, ProviderId, ReasoningDirective, ReasoningLevel, RoutingConstraints, SkillDefinition, SkillExecutionContext, SubTask, SubTaskExecutionArtifacts, SubTaskResult, SubTaskStatus, TaskModelAttempt, TaskProfile, TaskRequest, TaskResult, TestingMethodologyId, ToolApprovalAudit, ToolExecutionArtifact, ToolGrantSuggestion } from '../types.js';
 import type { AgentAutoUpdater } from './agentAutoUpdater.js';
 import { describeCapabilityOutcome, prepareCapabilityQuery, type ExternalCapabilitySearch } from './capabilitySearch.js';
 import { buildDebtMarkerGuidance, parseCustomDebtMarkers } from './debtRegister.js';
@@ -10,12 +10,21 @@ import {
   describeHandoffRefusal,
   type HandoffChainLink,
 } from './agentHandoff.js';
+import {
+  isWithheldForHostDelivery,
+  personaCapabilityEnvelope,
+  personaHandoffRefusal,
+  readPersonaScope,
+  resolveScopedCandidates,
+  skillAllowedByPersonaCeiling,
+  withPersonaInstructions,
+} from './personaScope.js';
 import { ClassifierService, type ClassificationResult } from './classifierService.js';
 import { formatCost } from './currencyFormatter.js';
 import type { AgentRegistry } from './agentRegistry.js';
 import { resolveAgentSkillPolicy, type SkillsRegistry } from './skillsRegistry.js';
 import type { ModelRouter } from './modelRouter.js';
-import { estimateCacheablePrefixRatio } from './modelRouter.js';
+import { describeNoRoutableModel, estimateCacheablePrefixRatio } from './modelRouter.js';
 import type { EgressSecretConfirmer, ModelContextOrigin } from './modelEgress.js';
 import { dispatchGuardedCompletion, ModelEgressRefused, originsFromMessages } from './modelEgress.js';
 import { isLocalProviderId } from './backgroundMemoryPolicy.js';
@@ -23,10 +32,21 @@ import { gradeExecutionQuality } from './executionQuality.js';
 import type { MemoryManager } from '../memory/memoryManager.js';
 import type { CostTracker } from './costTracker.js';
 import type { ProviderRegistry } from '../providers/index.js';
-import { LOCAL_ECHO_RESPONSE_PREFIX } from '../providers/registry.js';
+import { LOCAL_ECHO_RESPONSE_PREFIX, type LocalEchoAdapter } from '../providers/registry.js';
 import { inferParametersBillions } from '../providers/modelMetadataInference.js';
 import { isCapacityDeferral } from './localModelArbiter.js';
-import type { ChatMessage, CompletionResponse, ProviderAdapter, ToolCall, ToolDefinition } from '../providers/adapter.js';
+import type { ChatMessage, CompletionRequest, CompletionResponse, DelegatedToolCall, DelegatedTurnObserver, ProviderAdapter, ToolCall, ToolDefinition } from '../providers/adapter.js';
+import {
+  ACP_DELEGATED_EDIT_CHECKPOINT_TOOL,
+  buildDelegatedExecutionRecord,
+  captureGitWorkingState,
+  delegatedToolArtifacts,
+  describeDelegatedExecution,
+  describeDelegatedPlan,
+  formatDelegatedToolRound,
+  mergeDelegatedExecutionRecords,
+  planDelegatedCheckpoint,
+} from './acpDelegation.js';
 import { toJsonPreview, toTextPreview } from './toolPreview.js';
 import type { ToolWebhookDispatcher } from './toolWebhookDispatcher.js';
 import { Planner } from './planner.js';
@@ -36,6 +56,15 @@ import { commandSignal } from './capabilityOffer.js';
 import type { TaskProfiler } from './taskProfiler.js';
 import { scanMemoryEntry, scanTransientContext } from '../memory/memoryScanner.js';
 import { discoverTools, shouldOfferToolDiscovery, TOOL_DISCOVERY_SKILL_ID } from './toolDiscovery.js';
+import {
+  collectInactiveTools,
+  describeInactiveToolMatches,
+  mergeToolGrantSuggestions,
+  suggestToolGrants,
+  type InactiveToolCandidate,
+  type ToolGrantProvider,
+  type ToolGrantSnapshot,
+} from './toolGrants.js';
 import { classifyToolInvocation, getToolApprovalMode } from './toolPolicy.js';
 import {
   buildDryRunRecord,
@@ -545,6 +574,8 @@ export interface TurnCapabilityEnvelope {
 }
 
 interface TaskAttemptContext {
+  /** The operator requested a workspace edit, independently of which tools were selected. */
+  requiresWorkspaceChange?: boolean;
   taskId: string;
   agentId: string;
   /**
@@ -557,6 +588,15 @@ interface TaskAttemptContext {
   sideEffectsStarted?: string[];
   /** Third-party candidates Resource Discovery found this turn, for the reply to offer. */
   discoveredResources?: ArdDiscoveredResource[];
+  /**
+   * Installed tools this agent may not use on this turn. `find-tool` names a
+   * match from here instead of reporting the capability missing or searching
+   * the internet for something already installed. Never callable from here.
+   */
+  inactiveTools?: InactiveToolCandidate[];
+  /** The turn's chips; `find-tool` adds to it. Shared across attempts. */
+  toolGrantSuggestions?: ToolGrantSuggestion[];
+  toolGrantServerName?: (serverId: string) => string | undefined;
   budgetCapUsd?: number;
   taskProfile: TaskProfile;
   allowEscalation: boolean;
@@ -688,12 +728,34 @@ const READONLY_EXPLORATION_REPROMPT = [
   'Do not guess with hypothetical files. If you still cannot name the exact existing file path from the repository, use one final tool call to identify it first.',
 ].join(' ');
 
+const EDIT_EXPLORATION_REPROMPT = [
+  'You have already gathered several rounds of read-only workspace evidence.',
+  'Stop exploring unless one final tool call is strictly necessary.',
+  'Apply the requested change now using the available editing tools, then verify the result.',
+  'Use find-tool if an editing tool is missing. Do not end with a suggested fix.',
+  'If an approval or another concrete blocker prevents the edit, report it explicitly; do not claim completion.',
+].join(' ');
+
+export const UNAPPLIED_CHANGE_MARKER = '⚠️ **Requested change not completed**';
+
 /**
  * Core orchestrator – receives a task, selects an agent, retrieves
  * relevant memory, picks a model, and dispatches execution.
  * Supports a multi-turn agentic loop for tool/skill execution.
  */
 export class Orchestrator {
+  /**
+   * AtlasMind's record of each delegated turn, by task id, until the task's
+   * result is assembled. Kept here rather than threaded through the agentic
+   * loop's many exits, so no exit can drop it.
+   */
+  private readonly delegatedExecutions = new Map<string, DelegatedExecutionRecord>();
+  /**
+   * One delegated agent per working tree at a time. The record of what changed
+   * is a before/after comparison of the tree, which is only this agent's work
+   * if no other delegated agent is writing to the same tree meanwhile.
+   */
+  private readonly delegationLocks = new Map<string, Promise<unknown>>();
   private toolApprovalGate?: OrchestratorHooks['toolApprovalGate'];
   private onToolApprovalIntent?: OrchestratorHooks['onToolApprovalIntent'];
   private generatedSkillApprovalGate?: OrchestratorHooks['generatedSkillApprovalGate'];
@@ -738,6 +800,7 @@ export class Orchestrator {
   private localAdmissionBudgetMs: number | undefined;
   private egressSecretConfirmer: EgressSecretConfirmer | undefined;
   private externalCapabilitySearch: ExternalCapabilitySearch | undefined;
+  private toolGrantProvider: ToolGrantProvider | undefined;
   private readonly classifier: ClassifierService;
   private agentAutoUpdater?: AgentAutoUpdater;
   private dataPrivacy?: DataPrivacyManager;
@@ -809,7 +872,14 @@ export class Orchestrator {
    * would refuse every handoff a subtask ever made, for a reason that looks
    * like policy and is actually a missing record.
    */
-  private currentExecution: { agentId: string; taskId: string; skillIds: string[] } | undefined;
+  private currentExecution: {
+    agentId: string;
+    taskId: string;
+    skillIds: string[];
+    personaScope?: PersonaScope;
+    /** The grants this turn ran under, so a handoff's target is resolved against the same ones. */
+    toolGrants?: ToolGrantSnapshot;
+  } | undefined;
 
   /**
    * Diagnostics already shown, keyed by session.
@@ -846,6 +916,16 @@ export class Orchestrator {
         + 'to delegate on behalf of.';
     }
 
+    // A persona's worker may delegate only inside the persona. Checked before
+    // the general policy so the refusal names the real boundary.
+    const requestedTarget = (request.targetAgentId ?? '').trim();
+    const outsidePersona = caller.personaScope && requestedTarget
+      ? personaHandoffRefusal(requestedTarget, caller.personaScope)
+      : undefined;
+    if (outsidePersona) {
+      return outsidePersona;
+    }
+
     const chain = this.handoffChains.get(caller.taskId) ?? [];
     const targetAgent = this.agents.get(request.targetAgentId);
 
@@ -864,8 +944,11 @@ export class Orchestrator {
       // definitions were built from, so the ceiling is the real one rather than
       // whatever its definition says.
       callerSkillIds: caller.skillIds,
+      // Resolved under the caller's grants: the intersection below is still the
+      // ceiling, so a grant cannot reach further through a handoff than the
+      // caller itself could, and a granted tool is not lost by delegating.
       targetSkillIds: targetAgent
-        ? this.skills.getSkillsForAgent(targetAgent).map(skill => skill.id)
+        ? this.skills.getSkillsForAgent(targetAgent, caller.toolGrants).map(skill => skill.id)
         : [],
     });
 
@@ -898,7 +981,9 @@ export class Orchestrator {
             decision,
             caller.agentId,
           ),
-          context: {},
+          // A persona's limit follows the work into the delegate: its own
+          // handoffs, skills and delivery rule are the persona's too.
+          context: caller.personaScope ? { __personaScope: caller.personaScope } : {},
           // The caller's own constraints are not inherited: a delegate answering
           // one question is a smaller job than whatever the caller is doing, and
           // letting it run at the caller's budget would make a handoff an
@@ -1877,20 +1962,7 @@ export class Orchestrator {
       return groundedResult;
     }
 
-    // Run LLM classification and memory retrieval concurrently so neither
-    // blocks the other. Both are needed before the agentic loop starts;
-    // running them in parallel shaves one full network round-trip off the
-    // time-to-first-token for every request.
-    const hasImageAttachment = Array.isArray(request.context['imageAttachments'])
-      && (request.context['imageAttachments'] as unknown[]).length > 0;
-    const [classification, preloadedRetrievalCtx] = await Promise.all([
-      this.classifier.classify(request.userMessage, { hasImageAttachment }),
-      this.buildRetrievalContext(request),
-    ]);
-    const enrichedRequest: TaskRequest = {
-      ...request,
-      context: { ...request.context, __classification: classification, __preloadedRetrievalCtx: preloadedRetrievalCtx },
-    };
+    const enrichedRequest = await this.classifyAndPreload(request);
 
     let synthesizedAgent: TaskResult['synthesizedAgent'];
     const wrappedProgress = async (message: string): Promise<void> => {
@@ -1907,6 +1979,82 @@ export class Orchestrator {
     }
     const result = await this.processTaskWithAgent(enrichedRequest, agent, onTextChunk, onProgress, onModelSelected);
     return synthesizedAgent ? { ...result, synthesizedAgent } : result;
+  }
+
+  /**
+   * Run LLM classification and memory retrieval concurrently so neither
+   * blocks the other. Both are needed before the agentic loop starts; running
+   * them in parallel shaves one full network round-trip off the
+   * time-to-first-token for every request.
+   */
+  private async classifyAndPreload(request: TaskRequest): Promise<TaskRequest> {
+    const hasImageAttachment = Array.isArray(request.context['imageAttachments'])
+      && (request.context['imageAttachments'] as unknown[]).length > 0;
+    const [classification, preloadedRetrievalCtx] = await Promise.all([
+      this.classifier.classify(request.userMessage, { hasImageAttachment }),
+      this.buildRetrievalContext(request),
+    ]);
+    return {
+      ...request,
+      context: { ...request.context, __classification: classification, __preloadedRetrievalCtx: preloadedRetrievalCtx },
+    };
+  }
+
+  /**
+   * Process a task inside a Buzz persona: normal classification and scoring,
+   * over the persona's members only (`personaScope.ts`).
+   *
+   * The scope is host data — the launcher's, never the prompt's. A worker is
+   * chosen only from the members; when none matches the request the preferred
+   * member answers; nobody is synthesised; a handoff stays inside the members;
+   * and every worker's skills are narrowed by the persona's ceiling. A scope
+   * with no usable member refuses the turn rather than borrowing an agent.
+   */
+  async processTaskInScope(
+    request: TaskRequest,
+    scope: PersonaScope,
+    onTextChunk?: (chunk: string) => void,
+    onProgress?: (message: string) => void,
+    onModelSelected?: (model: string) => void,
+  ): Promise<TaskResult> {
+    const startedAt = Date.now();
+    const refuse = (reason: string): TaskResult => {
+      onProgress?.(reason);
+      return {
+        id: request.id,
+        agentId: `persona:${scope.personaId}`,
+        modelUsed: 'none',
+        response: reason,
+        costUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        durationMs: Date.now() - startedAt,
+      };
+    };
+    const validScope = readPersonaScope(scope);
+    if (!validScope) {
+      return refuse('This persona turn was refused: the persona scope the host supplied is malformed, so AtlasMind will not run it unscoped.');
+    }
+    const resolved = resolveScopedCandidates(validScope, this.agents.listEnabledAgents());
+    if (resolved.kind === 'refused') {
+      return refuse(resolved.reason);
+    }
+    for (const notice of resolved.notices) {
+      onProgress?.(notice);
+    }
+
+    const enrichedRequest = await this.classifyAndPreload({
+      ...request,
+      context: { ...request.context, __personaScope: validScope },
+    });
+    let agent = await this.selectAgent(enrichedRequest, onProgress, {
+      candidates: resolved.candidates,
+      preferred: resolved.preferred,
+    });
+    if (this.agentAutoUpdater) {
+      agent = await this.agentAutoUpdater.maybeUpdate(agent);
+    }
+    return this.processTaskWithAgent(enrichedRequest, agent, onTextChunk, onProgress, onModelSelected);
   }
 
   /**
@@ -1948,25 +2096,42 @@ export class Orchestrator {
 
   private async runTaskWithAgent(
     request: TaskRequest,
-    agent: AgentDefinition,
+    requestedAgent: AgentDefinition,
     onTextChunk?: (chunk: string) => void,
     onProgress?: (message: string) => void,
     onModelSelected?: (model: string) => void,
   ): Promise<TaskResult> {
     const retrievalContext = (request.context['__preloadedRetrievalCtx'] as RetrievalContextBundle | undefined)
       ?? await this.buildRetrievalContext(request);
+    // A persona turn, or a handoff made from one. The scope travels in the
+    // internal context so a delegated worker is held to the same members,
+    // ceiling and delivery rule as the worker that delegated.
+    const personaScope = readPersonaScope(request.context['__personaScope']);
+    let agent = personaScope ? withPersonaInstructions(requestedAgent, personaScope) : requestedAgent;
     // Derived from this request's text, then narrowed by anything the caller
     // was already restricted to. A subtask's text is planner-generated and will
     // not repeat the user's "don't change anything", so without the
     // intersection a read-only project run gave every subtask a clean slate.
     const turnCapabilities = intersectTurnCapabilities(
-      deriveTurnCapabilityEnvelope(request.userMessage),
-      request.context['__inheritedCapabilityEnvelope'] as TurnCapabilityEnvelope | undefined,
+      intersectTurnCapabilities(
+        deriveTurnCapabilityEnvelope(request.userMessage),
+        request.context['__inheritedCapabilityEnvelope'] as TurnCapabilityEnvelope | undefined,
+      ),
+      personaScope ? personaCapabilityEnvelope(personaScope) : undefined,
     );
     request.context['__turnCapabilityEnvelope'] = turnCapabilities;
-    const eligibleAgentSkills = this.skills.getSkillsForAgent(agent).filter(skill =>
-      isToolAllowedByTurnEnvelope(skill.id, {}, turnCapabilities),
-    );
+    // One predicate for "may this turn call it", shared by the pool and by the
+    // chips, so a chip never offers a tool the turn would then refuse.
+    const isUsableThisTurn = (skill: Pick<SkillDefinition, 'id'>): boolean =>
+      isToolAllowedByTurnEnvelope(skill.id, {}, turnCapabilities)
+      && (!personaScope || (
+        skillAllowedByPersonaCeiling(skill.id, personaScope.skillCeiling)
+        && !isWithheldForHostDelivery(skill.id, personaScope)
+      ));
+    // What somebody granted chat for this conversation, this project, or
+    // everywhere. Admission only: everything below still applies to it.
+    const toolGrants = this.toolGrantProvider?.snapshot(readTurnSessionId(request.context));
+    const eligibleAgentSkills = this.skills.getSkillsForAgent(agent, toolGrants).filter(isUsableThisTurn);
     const projectVocabulary = this.readProjectVocabulary();
     let activeAgentSkills = selectTaskScopedSkills(
       agent, eligibleAgentSkills, request.userMessage, request.context, { vocabulary: projectVocabulary },
@@ -1990,6 +2155,30 @@ export class Orchestrator {
       activeAgentSkills = [];
       onProgress?.('Using the selected committed Change Story evidence in completion-only mode; workspace and ACP-native tools are disabled for this turn.');
     }
+    // Installed tools this agent may not use, for the reply's chips and for
+    // `find-tool`'s answer. Not on a turn that withheld tools on purpose, and
+    // not on a subtask, whose reply nobody reads as a chat message.
+    const offerToolGrants = !isCommittedChangeStoryDiscussion
+      && request.context['__subTask'] !== true
+      && this.toolGrantProvider?.suggestionsEnabled() === true;
+    const inactiveTools: InactiveToolCandidate[] = offerToolGrants
+      ? collectInactiveTools(
+        this.skills.listSkills(),
+        new Set(eligibleAgentSkills.map(skill => skill.id)),
+        this.skills,
+        toolGrants,
+        new Set([TOOL_DISCOVERY_SKILL_ID]),
+      ).filter(candidate => isUsableThisTurn(candidate.skill))
+      : [];
+    const toolGrantServerName = (serverId: string): string | undefined => this.toolGrantProvider?.serverName(serverId);
+    const turnToolGrantSuggestions: ToolGrantSuggestion[] = inactiveTools.length > 0
+      ? suggestToolGrants({
+        query: request.userMessage,
+        candidates: inactiveTools,
+        eligible: eligibleAgentSkills,
+        serverName: toolGrantServerName,
+      })
+      : [];
     // Recorded here rather than taken from a tool argument, so a handoff is
     // attributed to what the orchestrator knows is running. A model able to
     // name its own caller could name a more privileged one.
@@ -1997,6 +2186,8 @@ export class Orchestrator {
       agentId: agent.id,
       taskId: request.id,
       skillIds: activeAgentSkills.map(skill => skill.id),
+      ...(personaScope ? { personaScope } : {}),
+      ...(toolGrants ? { toolGrants } : {}),
     };
     let baseTaskProfile = this.taskProfiler.profileTask({
       userMessage: request.userMessage,
@@ -2008,7 +2199,14 @@ export class Orchestrator {
       baseTaskProfile = { ...baseTaskProfile, modality: 'text' };
     }
     let tools: ToolDefinition[] = buildToolDefinitions(activeAgentSkills);
-    if (shouldOfferToolDiscovery(eligibleAgentSkills.length, activeAgentSkills.length, this.externalCapabilitySearch !== undefined)) {
+    // An installed-but-inactive tool is something a search can usefully find
+    // even when every eligible tool was already sent — so it can be named to
+    // the user rather than reported missing.
+    if (shouldOfferToolDiscovery(
+      eligibleAgentSkills.length,
+      activeAgentSkills.length,
+      this.externalCapabilitySearch !== undefined || inactiveTools.length > 0,
+    )) {
       tools.push(TOOL_DISCOVERY_DEFINITION);
     }
     // The setting authorizes a different execution shape, not a wider function
@@ -2022,10 +2220,14 @@ export class Orchestrator {
     // A delegated ACP agent runs tools AtlasMind never sees, so none of them
     // could be simulated: off for a dry turn, whatever the setting says.
     const dryRunTurn = this.dryRunTurnFor(request);
+    // Inside a persona, only the `member` ceiling allows it: an allowlist
+    // cannot be intersected with tools the agent brings itself, and a
+    // read-only persona's envelope already forbids the writes above.
     const acpDelegatedToolsEnabled = taskRequiresToolExecution
       && turnCapabilities.writesAllowed
       && turnCapabilities.commandsAllowed
       && !dryRunTurn.active
+      && (!personaScope || personaScope.skillCeiling.mode === 'member')
       && this.readSetting<boolean>('acp.toolsEnabled', false);
 
     const skillPolicy = resolveAgentSkillPolicy(agent);
@@ -2280,7 +2482,13 @@ export class Orchestrator {
           baseTaskProfile,
         );
 
-    const initialModel = selectedInitialModel ?? agent.allowedModels?.find(modelId => this.router.getModelInfo(modelId));
+    // A pin narrows eligible candidates; it cannot resurrect a model the router
+    // rejected (including stale transcription metadata that still claims chat).
+    // `selectModel` also falls back to `local/echo-1` when nothing is routable;
+    // a model that would only echo is no model, so the turn takes the refusal below.
+    const initialModel = selectedInitialModel && this.wouldEchoInsteadOfAnswering(selectedInitialModel)
+      ? undefined
+      : selectedInitialModel;
 
     // ── The project's declared testing policy, for any turn that could change
     // behaviour ─────────────────────────────────────────────────────────────
@@ -2404,7 +2612,7 @@ export class Orchestrator {
       finalAttempt = {
         model: previewModel,
         completion: {
-          content: 'No enabled healthy models currently satisfy the routing requirements for this task.',
+          content: describeNoRoutableModel(this.router.describeRoutingAvailability()),
           model: previewModel,
           inputTokens: estimatedPromptTokens,
           outputTokens: 0,
@@ -2549,6 +2757,9 @@ export class Orchestrator {
               agentId: agent.id,
               sideEffectsStarted: attemptSideEffects,
               discoveredResources: turnDiscoveredResources,
+              ...(inactiveTools.length > 0
+                ? { inactiveTools, toolGrantSuggestions: turnToolGrantSuggestions, toolGrantServerName }
+                : {}),
               budgetCapUsd,
               taskProfile,
               allowEscalation: !!escalatedModel,
@@ -2556,6 +2767,8 @@ export class Orchestrator {
               completionCriteria: agent.completionCriteria,
               agentRole: agent.role,
               userMessage: request.userMessage,
+              requiresWorkspaceChange: turnCapabilities.writesAllowed
+                && requiresWorkspaceChange(request.userMessage, request.context),
               signal: request.signal,
               turnCapabilities,
               // What `find-tool` may reach. The eligible pool, not the registry:
@@ -2602,13 +2815,15 @@ export class Orchestrator {
             model: currentModel,
             providerId: selectedProvider,
             endpointScope,
-            status: taskAttempt.toolCapabilityMissing
+            status: taskAttempt.artifacts?.stoppedWithoutChanges ? 'error' : taskAttempt.toolCapabilityMissing
               ? 'capability-mismatch'
               : taskAttempt.escalationReason ? 'escalated' : 'completed',
             durationMs: Date.now() - attemptStartedAt,
             inputTokens: taskAttempt.completion.inputTokens,
             outputTokens: taskAttempt.completion.outputTokens,
-            ...(taskAttempt.toolCapabilityMissing
+            ...(taskAttempt.artifacts?.stoppedWithoutChanges
+              ? { reason: 'The requested workspace edit was not applied.' }
+              : taskAttempt.toolCapabilityMissing
               ? { reason: 'The model returned text instead of required tool calls.' }
               : taskAttempt.escalationReason
                 ? { reason: boundedAttemptReason(taskAttempt.escalationReason) }
@@ -2995,7 +3210,10 @@ export class Orchestrator {
     // downstream as "no tools ran" — so every subscription-backed turn reported
     // itself as answered from context with nothing done.
     const delegatedToolCallCount = completion.delegatedToolCallCount;
-    const artifactsWithDelegated = delegatedToolCallCount === undefined
+    // AtlasMind's own record of a turn handed to an ACP agent: what changed in
+    // the workspace, what the agent reported, what can be rolled back.
+    const delegationRecord = this.takeDelegatedExecution(request.id);
+    const artifactsWithDelegated = delegatedToolCallCount === undefined && !delegationRecord
       ? executionArtifacts
       : {
         ...(executionArtifacts ?? {
@@ -3005,7 +3223,8 @@ export class Orchestrator {
           toolCalls: [],
           checkpointedTools: [],
         }),
-        delegatedToolCallCount,
+        ...(delegatedToolCallCount !== undefined ? { delegatedToolCallCount } : {}),
+        ...(delegationRecord ? { delegation: delegationRecord } : {}),
       };
 
     let result: TaskResult = {
@@ -3030,6 +3249,7 @@ export class Orchestrator {
         }
         : {}),
       ...(turnDiscoveredResources.length > 0 ? { discoveredResources: turnDiscoveredResources } : {}),
+      ...(turnToolGrantSuggestions.length > 0 ? { toolGrantSuggestions: [...turnToolGrantSuggestions] } : {}),
       ...(artifactsWithDelegated ? { artifacts: artifactsWithDelegated } : {}),
       ...(autoDisabledProvider ? { autoDisabledProvider } : {}),
       ...(finalAttempt.iterationLimitHit ? { iterationLimitHit: true } : {}),
@@ -3106,7 +3326,7 @@ export class Orchestrator {
     // Track agent and model performance after recovery so the outcome represents
     // what the user actually received. Unlike the old finish-reason-only grade,
     // this incorporates observable execution and verification evidence.
-    const success = completion.finishReason !== 'error';
+    const success = completion.finishReason !== 'error' && !executionArtifacts?.stoppedWithoutChanges;
     this.agents.recordOutcome(agent.id, success);
     const qualityCompletion = result.response === completion.content
       ? completion
@@ -3125,7 +3345,8 @@ export class Orchestrator {
         failedToolCallCount: executionArtifacts?.failedToolCallCount ?? 0,
         verificationSummary: executionArtifacts?.verificationSummary,
         tddStatus: executionArtifacts?.tddStatus,
-        incompleteDelivery: looksLikeIncompleteDelivery(result.response, agent.completionCriteria?.incompletePatterns),
+        incompleteDelivery: executionArtifacts?.stoppedWithoutChanges === true
+          || looksLikeIncompleteDelivery(result.response, agent.completionCriteria?.incompletePatterns),
       }),
       baseTaskProfile.reasoning,
     );
@@ -3447,9 +3668,13 @@ export class Orchestrator {
 
     const projectBundle = buildProjectSessionContextBundle(projectGoal, sessionContextBundle, sessionContext);
 
+    // The last attempt's request id, so a throw can still recover the record of
+    // what a delegated agent did before it failed.
+    let lastAttemptId: string | undefined;
     const attemptSubTask = async (message: string): Promise<TaskResult> => {
+      lastAttemptId = `subtask-${task.id}-${Date.now()}`;
       const request: TaskRequest = {
-        id: `subtask-${task.id}-${Date.now()}`,
+        id: lastAttemptId,
         userMessage: message,
         context: {
           __subTask: true,
@@ -3475,10 +3700,15 @@ export class Orchestrator {
       // prompt. This covers an empty response, an iteration-capped no-op, and a
       // first-attempt failure to deliver (tool error / incomplete / preamble-only)
       // — giving the subtask one recovery pass before it is recorded as failed.
+      // Never for a subtask an ACP agent has already acted on: a second pass
+      // would hand the same work to an agent that may have done half of it,
+      // over a working tree it has already changed.
       if (
-        result.response.trim().length === 0 ||
-        (result.artifacts && result.artifacts.toolCallCount === 0 && result.iterationLimitHit) ||
-        (!result.iterationLimitHit && classifySubTaskFailure(result.response) !== undefined)
+        !result.artifacts?.delegation && (
+          result.response.trim().length === 0 ||
+          (result.artifacts && result.artifacts.toolCallCount === 0 && result.iterationLimitHit) ||
+          (!result.iterationLimitHit && classifySubTaskFailure(result.response) !== undefined)
+        )
       ) {
         const simplifiedMessage = `${userMessage}\n\n[Recovery attempt] If the previous approach failed, try a simpler, more direct approach to accomplish: ${task.description}`;
         onProgress?.({ type: 'subtask-retry', subTaskId: task.id, title: task.title, reason: 'empty, iteration-capped, or non-delivering response' });
@@ -3529,7 +3759,7 @@ export class Orchestrator {
           ...(typeof result.suggestedToolCallsPerTurnLimit === 'number' ? { suggestedToolCallsPerTurnLimit: result.suggestedToolCallsPerTurnLimit } : {}),
           error: result.response,
           artifacts: result.artifacts
-            ? { ...result.artifacts, output: result.response, outputPreview: truncatePreview(result.response), changedFiles: [], ...(subTaskMethodologyId ? { testingMethodologyId: subTaskMethodologyId } : {}) }
+            ? { ...result.artifacts, output: result.response, outputPreview: truncatePreview(result.response), changedFiles: result.artifacts.delegation?.changedFiles ?? [], ...(subTaskMethodologyId ? { testingMethodologyId: subTaskMethodologyId } : {}) }
             : { output: result.response, outputPreview: truncatePreview(result.response), toolCallCount: 0, toolCalls: [], checkpointedTools: [], changedFiles: [], ...(subTaskMethodologyId ? { testingMethodologyId: subTaskMethodologyId } : {}) },
         };
       }
@@ -3559,7 +3789,9 @@ export class Orchestrator {
             ...result.artifacts,
             output: result.response,
             outputPreview: truncatePreview(result.response),
-            changedFiles: [],
+            // Read from the working tree when an ACP agent did the work; still
+            // empty for AtlasMind's own tools, whose files the run panel diffs.
+            changedFiles: result.artifacts.delegation?.changedFiles ?? [],
             ...(subTaskMethodologyId ? { testingMethodologyId: subTaskMethodologyId } : {}),
           }
           : {
@@ -3574,9 +3806,14 @@ export class Orchestrator {
       };
     } catch (err) {
       const errMessage = err instanceof Error ? err.message : String(err);
+      // What a delegated agent did before the attempt failed. Its presence also
+      // forbids the retry below: a transient error on a turn that may already
+      // have changed files is exactly the uncertain outcome that must not be
+      // run a second time.
+      const delegatedBeforeFailure = lastAttemptId ? this.takeDelegatedExecution(lastAttemptId) : undefined;
 
       // Retry once on transient errors before returning failed.
-      if (isTransientProviderError(err)) {
+      if (isTransientProviderError(err) && !delegatedBeforeFailure) {
         try {
           onProgress?.({ type: 'subtask-retry', subTaskId: task.id, title: task.title, reason: 'transient provider error' });
           const retryResult = await attemptSubTask(userMessage);
@@ -3622,7 +3859,8 @@ export class Orchestrator {
           toolCallCount: 0,
           toolCalls: [],
           checkpointedTools: [],
-          changedFiles: [],
+          changedFiles: delegatedBeforeFailure?.changedFiles ?? [],
+          ...(delegatedBeforeFailure ? { delegation: delegatedBeforeFailure } : {}),
         },
       };
     }
@@ -3894,11 +4132,14 @@ export class Orchestrator {
     let tddBlockedCaveatApplied = false;
     let announcedActionRepromptDone = false;
     let stoppedAtAnnouncement = false;
+    let changeRepromptDone = false;
+    let stoppedWithoutChanges = false;
     // Two different claims, kept apart: whether a file write *succeeded* (which
     // excuses an announcement — the change was made) and whether anything that
     // *could* change the workspace ran at all (which decides how strongly the
     // not-done notice may say nothing changed).
     let wroteWorkspaceFile = false;
+    let completedWorkspaceMutation = false;
     let sideEffectingToolRan = false;
     let readonlyExplorationTurns = 0;
     let readonlyExplorationNudged = false;
@@ -3982,7 +4223,7 @@ export class Orchestrator {
       // and a model with no declared control is sent nothing.
       const reasoningPlan = context.reasoningLevel ? planReasoningRequest(loopModelInfo, context.reasoningLevel) : undefined;
       const reasoningDirective = reasoningPlan?.kind === 'applied' ? reasoningPlan.directive : undefined;
-      completion = await this.completeUntilStop(provider, {
+      const roundRequest: ProviderCompletionRequest = {
         requestId: `${context.taskId}:tool-round:${i}`,
         model,
         messages,
@@ -3995,7 +4236,16 @@ export class Orchestrator {
         ...(reasoningDirective ? { reasoning: reasoningDirective } : {}),
         ...(context.cacheStablePrefix ? { cacheStablePrefix: true } : {}),
         ...(context.allowDelegatedToolExecution ? { allowDelegatedToolExecution: true } : {}),
-      }, forceWorkspaceToolBackedInvestigation && workspaceRepromptCount === 0 ? undefined : onTextChunk);
+      };
+      const roundTextChunk = forceWorkspaceToolBackedInvestigation && workspaceRepromptCount === 0 ? undefined : onTextChunk;
+      // A delegated turn is handed over whole rather than sent as a completion:
+      // the agent acts with its own tools, and AtlasMind keeps the rollback
+      // point and its own record of what changed (`acpDelegation.ts`). Every
+      // gate around this call — taint, dry run, budget, completion integrity —
+      // applies exactly as before.
+      completion = context.allowDelegatedToolExecution && provider.runDelegatedTurn
+        ? await this.runDelegatedRound(provider, roundRequest, context, i, toolArtifacts, checkpointedTools, roundTextChunk, onProgress)
+        : await this.completeUntilStop(provider, roundRequest, roundTextChunk);
 
       totalInputTokens += completion.inputTokens;
       totalOutputTokens += completion.outputTokens;
@@ -4142,6 +4392,35 @@ export class Orchestrator {
             ...completion,
             content: appendUnactedAnnouncementCaveat(completion.content, sideEffectingToolRan),
           };
+        }
+        // An edit request is still an edit request after the model has inspected
+        // files. A diagnosis, or "No files changed", cannot satisfy it. Keep
+        // this separate from action bias (which also covers read-only checks).
+        if (
+          context.requiresWorkspaceChange
+          && tools.length > 0
+          && !context.allowDelegatedToolExecution
+          && !dryRunNow()
+          && !completedWorkspaceMutation
+          && !stoppedAtAnnouncement
+          && !tddBlockedCaveatApplied
+          && !(toolArtifacts.some(entry => entry.toolName === 'file-read')
+            && /\bno (?:file )?changes? (?:are |were )?(?:needed|necessary|required)\b/i.test(completion.content))
+        ) {
+          if (!changeRepromptDone) {
+            changeRepromptDone = true;
+            messages.push({ role: 'assistant', origin: 'generated-instruction', content: completion.content });
+            messages.push({ role: 'user', origin: 'system-prompt', content: EDIT_EXPLORATION_REPROMPT });
+            onProgress?.('The requested edit has not been applied; asking the model to make the change or name its blocker.');
+            continue;
+          }
+          stoppedWithoutChanges = true;
+          completion = {
+            ...completion,
+            content: `${completion.content.trimEnd()}\n\n${UNAPPLIED_CHANGE_MARKER} — no successful workspace file change was recorded. ${sideEffectingToolRan ? 'Other actions ran; inspect their results before retrying.' : 'Only investigation was completed.'}`,
+          };
+          loopCapped = false;
+          break;
         }
         // Completion-integrity gate: if the response acknowledges work that was
         // not finished (e.g. "not yet wired", "important follow-up"), inject one
@@ -4396,6 +4675,39 @@ export class Orchestrator {
               onProgress?.(`Added ${discovery.granted.length} tool(s) the model asked for: ${discovery.granted.map(entry => entry.id).join(', ')}.`);
             }
             let discoveryMessage = discovery.message;
+            // Installed beats the internet. A tool on this machine that this
+            // agent may not use is named and offered as a chip on every search,
+            // because a weak local match ("search" in some description) must
+            // not hide the tool built for the job; on a miss the registry
+            // search is skipped altogether. A turn once reported that no Git
+            // MCP server existed while one was connected, because it only
+            // looked outside.
+            const inactiveMatches = context.inactiveTools?.length
+              ? suggestToolGrants({
+                query,
+                candidates: context.inactiveTools,
+                eligible: context.discoverableSkills ?? [],
+                serverName: context.toolGrantServerName ?? (() => undefined),
+              })
+              : [];
+            if (inactiveMatches.length > 0) {
+              const sink = context.toolGrantSuggestions;
+              if (sink) {
+                sink.splice(0, sink.length, ...mergeToolGrantSuggestions(sink, inactiveMatches));
+              }
+              onProgress?.(`Installed but not enabled for chat: ${inactiveMatches.map(entry => entry.label).join(', ')}. Offering to enable it.`);
+              if (discovery.granted.length === 0) {
+                return {
+                  toolCall,
+                  result: describeInactiveToolMatches(query.trim(), inactiveMatches),
+                  durationMs: Date.now() - startedAt,
+                  checkpointed: false,
+                  shouldVerify: false,
+                  executed: true,
+                };
+              }
+              discoveryMessage = `${discovery.message}\n\n${describeInactiveToolMatches(query.trim(), inactiveMatches, { alongsideLocalMatches: true })}`;
+            }
             const externalQuery = discovery.granted.length === 0 ? prepareCapabilityQuery(query) : '';
             // The search query is model-composed text sent off the machine, so
             // once the turn is tainted it is the same exfiltration channel as a
@@ -4823,6 +5135,10 @@ export class Orchestrator {
         if (requiresWriteCheckpoint(entry.toolCall.name, entry.toolCall.arguments) && !isFailedToolEntry(entry)) {
           wroteWorkspaceFile = true;
         }
+        if (!isFailedToolEntry(entry) && (requiresWriteCheckpoint(entry.toolCall.name, entry.toolCall.arguments)
+          || ['file-delete', 'file-move', 'rename-symbol', 'code-action', 'code-format'].includes(entry.toolCall.name))) {
+          completedWorkspaceMutation = true;
+        }
       }
 
       // Prune the oldest tool-exchange pairs when the messages array grows too
@@ -4850,7 +5166,12 @@ export class Orchestrator {
       if (!readonlyExplorationNudged && readonlyExplorationTurns >= READONLY_EXPLORATION_NUDGE_AFTER) {
         readonlyExplorationNudged = true;
         onProgress?.('AtlasMind has enough read-only evidence to stop searching and push for a concrete diagnosis or fix next.');
-        messages.push({ role: 'user', origin: 'system-prompt', content: READONLY_EXPLORATION_REPROMPT });
+        messages.push({
+          role: 'user', origin: 'system-prompt',
+          content: context.requiresWorkspaceChange && !dryRunNow()
+            ? EDIT_EXPLORATION_REPROMPT
+            : READONLY_EXPLORATION_REPROMPT,
+        });
         continue;
       }
 
@@ -4906,7 +5227,10 @@ export class Orchestrator {
 
     return {
       completion,
-      artifacts: buildExecutionArtifacts(completion.content, toolArtifacts, checkpointedTools, verificationSummary, projectTddState, difficulty.failedToolCalls, stoppedAtAnnouncement),
+      artifacts: buildExecutionArtifacts(completion.content, toolArtifacts, checkpointedTools, verificationSummary, projectTddState, difficulty.failedToolCalls, stoppedAtAnnouncement, stoppedWithoutChanges),
+      ...(stoppedWithoutChanges && context.allowEscalation && !sideEffectingToolRan
+        ? { escalationReason: 'The model suggested a workspace edit without applying it.' }
+        : {}),
     };
   }
 
@@ -5117,6 +5441,15 @@ export class Orchestrator {
   }
 
   /**
+   * What chat has been granted beyond each agent's own pool, and the switch for
+   * offering chips. Read-only by construction (`ToolGrantProvider`): a turn can
+   * describe a grant but never make one. Absent means no grants and no chips.
+   */
+  public setToolGrantProvider(provider: ToolGrantProvider | undefined): void {
+    this.toolGrantProvider = provider;
+  }
+
+  /**
    * Record that a model has answered, so the next attempt is not charged for a
    * model load that has already happened.
    *
@@ -5133,6 +5466,8 @@ export class Orchestrator {
     provider: ProviderAdapter,
     request: ProviderCompletionRequest,
     onTextChunk?: (chunk: string) => void,
+    /** Sends the cleared request instead of the provider's completion; see `GuardedCompletionInput.dispatch`. */
+    dispatch?: (request: CompletionRequest, onTextChunk?: (chunk: string) => void) => Promise<CompletionResponse>,
   ): Promise<CompletionResponse> {
     const timeout = this.resolveAttemptTimeout(provider.providerId, request);
     // An ACP prompt is stateful and can continue running after a transport
@@ -5155,6 +5490,7 @@ export class Orchestrator {
           request: scoped.request,
           ...(onTextChunk ? { onTextChunk } : {}),
           ...(this.egressSecretConfirmer ? { confirmSecret: this.egressSecretConfirmer } : {}),
+          ...(dispatch ? { dispatch } : {}),
         });
         const completion = await withTimeout(
           execute,
@@ -5267,6 +5603,139 @@ export class Orchestrator {
     };
   }
 
+  /**
+   * One round handed whole to an ACP agent — see `src/core/acpDelegation.ts`.
+   *
+   * The agent acts with its own tools; AtlasMind takes the working tree's state
+   * before and after, checkpoints the files each approved edit names before the
+   * agent may write them, and keeps the agent's tool calls and plan as its
+   * account. The send itself goes through the same guarded path as every other
+   * model call (`completeWithRetry` → `dispatchGuardedCompletion`), so redaction,
+   * the secret confirmation and the attempt timeout apply unchanged.
+   */
+  private async runDelegatedRound(
+    provider: ProviderAdapter,
+    request: ProviderCompletionRequest,
+    context: TaskAttemptContext,
+    round: number,
+    toolArtifacts: ToolExecutionArtifact[],
+    checkpointedTools: Set<string>,
+    onTextChunk: ((chunk: string) => void) | undefined,
+    onProgress: ((message: string) => void) | undefined,
+  ): Promise<CompletionResponse> {
+    const runDelegatedTurn = provider.runDelegatedTurn?.bind(provider);
+    const root = context.worktreePath ?? this.skillContext.workspaceRootPath;
+    if (!runDelegatedTurn || !root) {
+      throw new Error('This turn would be handed to an ACP agent, but there is no workspace folder to give it.');
+    }
+    const rules = { platform: process.platform };
+    return this.withDelegationLock(root, async () => {
+      const before = await captureGitWorkingState(root, this.runGitHook);
+      const calls = new Map<string, DelegatedToolCall>();
+      const firstSeen = new Map<string, number>();
+      const durations = new Map<string, number>();
+      const checkpointedPaths: string[] = [];
+      const checkpointedIds = new Set<string>();
+      let lastPlanLine = '';
+      const observer: DelegatedTurnObserver = {
+        onToolCall: call => {
+          const now = Date.now();
+          if (!firstSeen.has(call.toolCallId)) {
+            firstSeen.set(call.toolCallId, now);
+          }
+          calls.set(call.toolCallId, call);
+          if (call.status === 'completed' || call.status === 'failed') {
+            durations.set(call.toolCallId, now - (firstSeen.get(call.toolCallId) ?? now));
+          }
+          onProgress?.(formatDelegatedToolRound([...calls.values()], round + 1));
+        },
+        onPlan: steps => {
+          const line = describeDelegatedPlan(steps);
+          if (line !== lastPlanLine) {
+            lastPlanLine = line;
+            onProgress?.(line);
+          }
+        },
+        beforeApprove: async call => {
+          const plan = planDelegatedCheckpoint(call, root, rules);
+          if (plan.action === 'refuse') {
+            onProgress?.(`Refused a delegated ${call.kind}: ${plan.reason}.`);
+            throw new Error(plan.reason);
+          }
+          if (plan.action === 'checkpoint' && this.writeCheckpointHook) {
+            // Throws when the snapshot cannot be taken, which refuses the edit.
+            await this.writeCheckpointHook(context.taskId, ACP_DELEGATED_EDIT_CHECKPOINT_TOOL, { paths: plan.absolutePaths });
+            checkpointedPaths.push(...plan.relativePaths);
+            checkpointedIds.add(call.toolCallId);
+            checkpointedTools.add(ACP_DELEGATED_EDIT_CHECKPOINT_TOOL);
+          }
+        },
+      };
+      let delegated: Awaited<ReturnType<NonNullable<ProviderAdapter['runDelegatedTurn']>>> | undefined;
+      let failure: unknown;
+      let completion: CompletionResponse | undefined;
+      try {
+        completion = await this.completeWithRetry(provider, request, onTextChunk, async (cleared, chunk) => {
+          delegated = await runDelegatedTurn(cleared, { observer, cwd: root, ...(chunk ? { onTextChunk: chunk } : {}) });
+          return delegated.response;
+        });
+      } catch (error) {
+        failure = error;
+      }
+      // Recorded whether the turn succeeded or not: a failed turn may still
+      // have changed files, and that is when the record matters most.
+      const after = await captureGitWorkingState(root, this.runGitHook);
+      const finalCalls = delegated?.toolCalls.length ? delegated.toolCalls : [...calls.values()];
+      toolArtifacts.push(...delegatedToolArtifacts(finalCalls, durations, checkpointedIds));
+      const record = buildDelegatedExecutionRecord({
+        model: request.model,
+        root,
+        rules,
+        before,
+        after,
+        toolCalls: finalCalls,
+        checkpointedPaths,
+        ...(checkpointedIds.size > 0 ? { checkpointTaskId: context.taskId } : {}),
+        ...(delegated?.plan ? { plan: delegated.plan } : {}),
+      });
+      const previous = this.delegatedExecutions.get(context.taskId);
+      this.delegatedExecutions.set(context.taskId, previous ? mergeDelegatedExecutionRecords(previous, record) : record);
+      onProgress?.(describeDelegatedExecution(record));
+      if (failure !== undefined || !completion) {
+        throw failure ?? new Error('The delegated turn returned nothing.');
+      }
+      return completion;
+    });
+  }
+
+  /** Run `work` once no other delegated agent is working in `root`. */
+  private async withDelegationLock<T>(root: string, work: () => Promise<T>): Promise<T> {
+    const key = process.platform === 'win32' ? root.toLowerCase() : root;
+    const previous = this.delegationLocks.get(key) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(work);
+    const settled = run.catch(() => undefined);
+    this.delegationLocks.set(key, settled);
+    try {
+      return await run;
+    } finally {
+      if (this.delegationLocks.get(key) === settled) {
+        this.delegationLocks.delete(key);
+      }
+    }
+  }
+
+  /** The delegated record for a task, taken out once its result is assembled. */
+  private takeDelegatedExecution(taskId: string): DelegatedExecutionRecord | undefined {
+    const records = [this.delegatedExecutions.get(taskId), this.delegatedExecutions.get(`${taskId}-recovery`)]
+      .filter((record): record is DelegatedExecutionRecord => record !== undefined);
+    this.delegatedExecutions.delete(taskId);
+    this.delegatedExecutions.delete(`${taskId}-recovery`);
+    return records.reduce<DelegatedExecutionRecord | undefined>(
+      (merged, record) => (merged ? mergeDelegatedExecutionRecords(merged, record) : record),
+      undefined,
+    );
+  }
+
   private async completeUntilStop(
     provider: ProviderAdapter,
     request: ProviderCompletionRequest,
@@ -5352,6 +5821,17 @@ export class Orchestrator {
       ...(stages === undefined ? {} : { stages }),
       ...(branches === undefined ? {} : { branches }),
     };
+  }
+
+  /**
+   * Whether the adapter serving this model would repeat the prompt back rather
+   * than ask a model. Only the real local adapter can say yes; any other adapter,
+   * including a test double registered under `local`, is taken at its word.
+   */
+  private wouldEchoInsteadOfAnswering(modelId: string): boolean {
+    const providerId = resolveProviderIdForModel(modelId, this.router, 'local');
+    const adapter = this.providers.get(providerId) as Partial<Pick<LocalEchoAdapter, 'echoesInsteadOfAnswering'>> | undefined;
+    return adapter?.echoesInsteadOfAnswering?.(modelId) === true;
   }
 
   /**
@@ -5714,8 +6194,14 @@ export class Orchestrator {
   private async selectAgent(
     _request: TaskRequest,
     onProgress?: (message: string) => void,
+    /**
+     * A persona's members. Scoring is unchanged; the pool is these agents only,
+     * nothing is synthesised, and a request no member matches goes to the
+     * preferred member rather than to whichever scored zero first.
+     */
+    scoped?: { candidates: AgentDefinition[]; preferred: AgentDefinition },
   ): Promise<AgentDefinition> {
-    const agents = this.agents.listEnabledAgents();
+    const agents = scoped ? scoped.candidates : this.agents.listEnabledAgents();
     const requestTokens = tokenize(_request.userMessage);
     // Use LLM-derived routing needs when available; fall back to regex.
     const classification = _request.context['__classification'] as ClassificationResult | undefined;
@@ -5782,6 +6268,10 @@ export class Orchestrator {
         .sort((a, b) => b.score - a.score || a.agent.name.localeCompare(b.agent.name));
 
       const best = ranked[0]!;
+
+      if (scoped) {
+        return best.score > 0 ? best.agent : scoped.preferred;
+      }
 
       // Only attempt synthesis when: the request has a specialization signal (routing
       // needs exist or it's workspace-biased), the top-scoring existing agent scored 0
@@ -7014,9 +7504,10 @@ function buildExecutionArtifacts(
   projectTddState: ProjectTddState | undefined,
   failedToolCallCount: number,
   stoppedAtAnnouncement = false,
+  stoppedWithoutChanges = false,
 ): Omit<SubTaskExecutionArtifacts, 'changedFiles' | 'diffPreview'> | undefined {
   const tddArtifact = buildProjectTddArtifact(projectTddState, verificationSummary);
-  if (toolArtifacts.length === 0 && checkpointedTools.size === 0 && !verificationSummary && !tddArtifact && !stoppedAtAnnouncement) {
+  if (toolArtifacts.length === 0 && checkpointedTools.size === 0 && !verificationSummary && !tddArtifact && !stoppedAtAnnouncement && !stoppedWithoutChanges) {
     return undefined;
   }
 
@@ -7031,6 +7522,7 @@ function buildExecutionArtifacts(
     tddSummary: tddArtifact?.summary,
     checkpointedTools: [...checkpointedTools],
     ...(stoppedAtAnnouncement ? { stoppedAtAnnouncement: true } : {}),
+    ...(stoppedWithoutChanges ? { stoppedWithoutChanges: true } : {}),
   };
 }
 
@@ -7359,6 +7851,9 @@ export function classifySubTaskFailure(response: string): string | undefined {
   if (trimmed.includes(TOOL_EXECUTION_FAILURE_PREFIX)) {
     return 'Subtask ended on a tool-execution failure without recovering.';
   }
+  if (trimmed.includes(UNAPPLIED_CHANGE_MARKER)) {
+    return 'Subtask stopped without delivering the requested workspace edit.';
+  }
   // The marker is checked as well as the shape: the notice that marks an
   // unacted announcement can push the reply past `looksLikePreambleOnly`'s
   // length cap, and a subtask must not pass this boundary *because* the loop
@@ -7384,6 +7879,7 @@ export function classifySubTaskFailure(response: string): string | undefined {
 export function looksLikeToolCapabilityRefusal(response: string): boolean {
   const bounded = response.slice(0, 8_000);
   return [
+    /\b(?:write|edit|editing)\s+tools?\s+(?:are|is|was|were)\s+(?:not\s+available|unavailable|disabled|not\s+accessible)\b/i,
     /\b(?:workspace|file(?:system)?|terminal|process|git)?\s*tools?\s+(?:are|is)\s+(?:not\s+available|unavailable|disabled|not\s+accessible)\b/i,
     /\b(?:cannot|can'?t|unable to)\s+(?:access|execute|use|call|run)\s+(?:any\s+)?(?:workspace|file(?:system)?|terminal|process|git)?\s*tools?\b/i,
     /\bno\s+(?:file\s+(?:read|write)|file\s+search|terminal(?:\/process)?\s+execution|workspace\s+tools?)\s+available\b/i,
@@ -7702,8 +8198,28 @@ export function isToolAllowedByTurnEnvelope(
   return envelope.commandsAllowed && policy.category === 'terminal-read';
 }
 
-const TASK_SCOPED_WORKSPACE_PATTERN = /\b(?:workspace|repo(?:sitory)?|project|codebase|source|implementation|architecture|file|folder|directory|module|class|function|component|extension|webview|panel|sidebar|bug|issue|error|failure|regression|broken|debug|diagnos|inspect|investigat|review|verify|trace|log)\w*\b/i;
+const TASK_SCOPED_WORKSPACE_PATTERN = /\b(?:workspace|repo(?:sitory)?|project|codebase|source|implementation|architecture|file|folder|directory|module|class|function|component|extension|webview|panel|sidebar|bug|issue|error|failure|regression|broken|debug|diagnos|inspect|investigat|review|verify|trace|log|roadmap|backlog|document|readme|changelog|release notes)\w*\b/i;
 const TASK_SCOPED_ACTION_PATTERN = /\b(?:fix|patch|repair|resolve|implement|update|change|modify|edit|write|add|create|delete|remove|move|rename|refactor|format|generate|scaffold|migrate|apply)\w*\b/i;
+const DOCUMENT_MAINTENANCE_PATTERN = /\b(?:tidy(?:\s+up)?|clean\s+up|reconcile|reconciling)\b/i;
+// Completion needs an editing verb, not the noun "changes" in "commit project changes".
+const WORKSPACE_CHANGE_ACTION_PATTERN = /\b(?:fix|patch|repair|resolve|implement|update|change|modify|edit|write|add|create|delete|remove|move|rename|refactor|format|generate|scaffold|migrate|apply)\b/i;
+const WORKSPACE_CHANGE_TARGET_PATTERN = /\b(?:roadmap|backlog|document|readme|changelog|release notes|file|folder|directory|code(?:base)?|source|implementation|module|class|function|component|extension|webview|panel|sidebar|bug|regression|layout)\w*\b/i;
+
+/** Execution intent comes from the operator's request, never a model's closing prose. */
+function requiresWorkspaceChange(userMessage: string, requestContext: Record<string, unknown>): boolean {
+  if (!deriveTurnCapabilityEnvelope(userMessage).writesAllowed || EXPLICIT_ADVICE_ONLY_PATTERN.test(userMessage)) {
+    return false;
+  }
+  const verificationOnly = /\b(?:did you|have you|was it|were they|check whether|verify whether|confirm whether)\b/i.test(userMessage);
+  if (verificationOnly) {
+    return false;
+  }
+  const prior = collectTaskSelectionContext(requestContext);
+  const contextualMutation = DEICTIC_ACTION_FOLLOWUP_PATTERN.test(userMessage)
+    && ACTIONABLE_WORKSPACE_CONTEXT_PATTERN.test(prior);
+  return ((WORKSPACE_CHANGE_ACTION_PATTERN.test(userMessage) || DOCUMENT_MAINTENANCE_PATTERN.test(userMessage))
+      && WORKSPACE_CHANGE_TARGET_PATTERN.test(userMessage)) || contextualMutation;
+}
 const TASK_SCOPED_TOOL_ACTION_PATTERN = /\b(?:send|schedule|publish|deploy|query|search|fetch|download|upload|open|list|show|start|stop|export|import|browse|call|post)\w*\b/i;
 const TASK_SCOPED_COMMAND_PATTERN = /\b(?:run|execute|install|build|compile|lint|format|terminal|shell|command|npm|pnpm|yarn|cargo|docker)\w*\b/i;
 const TASK_SCOPED_TEST_PATTERN = /\b(?:test|testing|atdd|tdd|bdd|acceptance|spec|coverage|vitest|jest|mocha|pytest|playwright|regression)\w*\b/i;
@@ -7771,6 +8287,22 @@ export interface TaskScopedSkillOptions {
   vocabulary?: ProjectVocabularySource;
   /** Second pass after an unsatisfactory answer — allow a wider set. */
   widened?: boolean;
+}
+
+/**
+ * The conversation a turn belongs to, for "this chat" grants. Native `@atlas`
+ * chat stamps `__toolGrantSessionId`, the panel `chatSessionId`, other callers
+ * `sessionId`. Absent means no conversation-scoped grant applies — never
+ * somebody else's conversation.
+ */
+function readTurnSessionId(context: Record<string, unknown>): string | undefined {
+  for (const key of ['__toolGrantSessionId', 'chatSessionId', 'sessionId']) {
+    const value = context[key];
+    if (typeof value === 'string' && value.length > 0) {
+      return value;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -7847,8 +8379,10 @@ export function selectTaskScopedSkills(
     && !/\b(?:fix|patch|repair|implement|update|change|edit|write|create|delete|remove|move|rename|refactor)\b[^.!?\n]{0,40}\b(?:now|after|then|if)\b/i.test(userMessage);
   const contextualWorkspaceMutation = contextualAction
     && ACTIONABLE_WORKSPACE_CONTEXT_PATTERN.test(priorContext);
-  const mutation = (!verificationOnly && TASK_SCOPED_ACTION_PATTERN.test(userMessage))
-    || contextualWorkspaceMutation;
+  const mutation = deriveTurnCapabilityEnvelope(userMessage).writesAllowed
+    && !EXPLICIT_ADVICE_ONLY_PATTERN.test(userMessage)
+    && ((!verificationOnly && (TASK_SCOPED_ACTION_PATTERN.test(userMessage) || DOCUMENT_MAINTENANCE_PATTERN.test(userMessage)))
+      || contextualWorkspaceMutation);
   const action = mutation
     || TASK_SCOPED_TOOL_ACTION_PATTERN.test(userMessage)
     || contextualAction;
@@ -8171,6 +8705,13 @@ export function summarizeAttemptFailures(attempts: TaskModelAttempt[]): AttemptF
   }
 
   const uniqueEndpoints = new Set(failed.map(attempt => attempt.endpointScope));
+  if (failed.length > 0 && failed.every(attempt => /\binvalid[_ -]model\b/i.test(attempt.reason ?? ''))) {
+    return {
+      lines,
+      diagnosis: 'Every provider response rejected the requested model identifier. The endpoints answered; the selected model IDs could not serve these chat requests.',
+      remedy: 'Refresh model discovery in **AtlasMind: Model Providers** and choose an enabled chat model with tool support.',
+    };
+  }
   if (uniqueEndpoints.size === 1 && failed.length > 1) {
     return {
       lines,
@@ -8873,6 +9414,7 @@ function shouldBiasTowardDirectAction(userMessage: string, requestContext: Recor
   }
 
   return DIRECT_ACTION_BIAS_PATTERN.test(message)
+    || (DOCUMENT_MAINTENANCE_PATTERN.test(message) && TASK_SCOPED_WORKSPACE_PATTERN.test(message))
     || (DEICTIC_ACTION_FOLLOWUP_PATTERN.test(message) && ACTIONABLE_WORKSPACE_CONTEXT_PATTERN.test(collectActionableContext(requestContext)));
 }
 

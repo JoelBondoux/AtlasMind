@@ -2421,7 +2421,7 @@ export async function collectAcpSetupSteps(atlas: AtlasMindContext): Promise<imp
   ]);
   const hideConsoleWindows = cfg.get<boolean>('acp.hideConsoleWindows', false);
 
-  let probe: { installed: boolean; authenticated: boolean; protocolVersion?: number; message?: string } | undefined;
+  let probe: { installed: boolean; authenticated: boolean; protocolVersion?: number; message?: string; misconfigured?: { variable: string } } | undefined;
   // On Windows the setup guide must explain the launch choices *before* a probe
   // starts the process tree whose windows are in question.
   if (agents.length > 0 && (process.platform !== 'win32' || consoleModeChosen)) {
@@ -2447,6 +2447,7 @@ export async function collectAcpSetupSteps(atlas: AtlasMindContext): Promise<imp
     ...(probe ? { installed: probe.installed, authenticated: probe.authenticated } : {}),
     ...(probe?.protocolVersion !== undefined ? { protocolVersion: probe.protocolVersion } : {}),
     ...(probe?.message ? { probeMessage: probe.message } : {}),
+    ...(probe?.misconfigured ? { misconfigured: true } : {}),
     clientProtocolVersion: ACP_PROTOCOL_VERSION,
     providerEnabled,
     // "Has it ever answered here" is read from cost records, which is the only
@@ -3027,6 +3028,10 @@ async function collectLocalCiSetupSteps(
     maxCpus: configuration.get<number>('ci.localRunner.maxCpus', 8),
     maxMemoryGb: configuration.get<number>('ci.localRunner.maxMemoryGb', 16),
     resourceSharePercent: configuration.get<number>('testing.resourceShare', 50),
+    gateQueueLockPath: configuration.get<string>('ci.gateQueue.lockPath', ''),
+    gateQueueStaleHours: configuration.get<number>('ci.gateQueue.staleHours', 3),
+    additionalCaFile: configuration.get<string>('ci.localRunner.additionalCaFile', ''),
+    additionalCaSha256: configuration.get<string>('ci.localRunner.additionalCaSha256', ''),
   };
 
   const inspection = configuration.inspect<boolean>('ci.localRunner.enabled');
@@ -4140,7 +4145,12 @@ async function performInstructionWriteback(
 ): Promise<void> {
   const targetTools = detectedWritebackTools(workspaceRoot);
   const rendered = await runInstructionRender(unified, targetTools, complete);
-  const writeResult = await applyManagedInstructionBlock(workspaceRoot, rendered, unified);
+  const writeResult = await applyManagedInstructionBlock(
+    workspaceRoot,
+    rendered,
+    unified,
+    vscode.workspace.getConfiguration('atlasmind').get<string>('ssotPath', 'project_memory'),
+  );
   const isoDate = new Date().toISOString().slice(0, 10);
   const ssotWritten = await writeUnifiedToSsot(workspaceRoot, unified, isoDate);
 
@@ -4783,6 +4793,10 @@ async function runChatTask(
         ...(imageAttachments.length > 0 ? { imageAttachments } : {}),
         ...(operatorAdaptation?.contextPatch ?? {}),
         ...(options.workflowExecutionPolicy ? { __workflowChatPolicy: options.workflowExecutionPolicy } : {}),
+        // Which conversation a "this chat" tool grant belongs to. Its own key,
+        // read only by the grant lookup, so it changes nothing else a session
+        // id would (cost attribution reads `chatSessionId`).
+        ...(sessionId ? { __toolGrantSessionId: sessionId } : {}),
         __provenanceCell: provenanceCell,
       },
       constraints: {
@@ -4881,6 +4895,21 @@ async function runChatTask(
         title: `Review & install: ${resource.displayName}`,
         arguments: [resource.identifier],
         tooltip: `${resource.displayName} (${shortDiscoverType(resource.type)}) via ${resource.sourceName}. You confirm before anything is added.`,
+      });
+    }
+  }
+
+  // Installed tools this agent may not use. One button each; the command asks
+  // which scope, and confirms anything wider than this conversation.
+  if (options.native && assistantMeta.toolGrantSuggestions?.length) {
+    for (const suggestion of assistantMeta.toolGrantSuggestions) {
+      stream.button({
+        command: 'atlasmind.manageChatToolAccess',
+        title: `Enable ${suggestion.label} for chat…`,
+        arguments: [suggestion.key, { ...(sessionId ? { sessionId } : {}), label: suggestion.label }],
+        tooltip: suggestion.kind === 'mcp-server'
+          ? `${suggestion.label} is connected, but no chat agent may use its ${suggestion.toolCount} tool(s). Choose this chat, this project, or all projects. Every call still asks for approval as usual.`
+          : `${suggestion.label} is installed but not available to this agent. Choose this chat, this project, or all projects.`,
       });
     }
   }
@@ -5520,7 +5549,7 @@ export function buildQuickReplyPayload(responseText: string | undefined): Webvie
 
 export function buildAssistantResponseMetadata(
   prompt: string,
-  result: Pick<TaskResult, 'agentId' | 'modelUsed' | 'costUsd' | 'inputTokens' | 'outputTokens' | 'modelAttempts' | 'artifacts' | 'autoDisabledProvider' | 'contextCompressionSavingsUsd' | 'iterationLimitHit' | 'suggestedIterationLimit' | 'suggestedToolCallsPerTurnLimit'> & Partial<Pick<TaskResult, 'discoveredResources' | 'reasoning'>>,
+  result: Pick<TaskResult, 'agentId' | 'modelUsed' | 'costUsd' | 'inputTokens' | 'outputTokens' | 'modelAttempts' | 'artifacts' | 'autoDisabledProvider' | 'contextCompressionSavingsUsd' | 'iterationLimitHit' | 'suggestedIterationLimit' | 'suggestedToolCallsPerTurnLimit'> & Partial<Pick<TaskResult, 'discoveredResources' | 'reasoning' | 'toolGrantSuggestions'>>,
   options?: { hasSessionContext?: boolean; imageAttachments?: TaskImageAttachment[]; routingContext?: Record<string, unknown>; policies?: SessionPolicySnapshot[]; responseText?: string },
 ): SessionTranscriptMetadata {
   const toolCallCount = result.artifacts?.toolCallCount ?? 0;
@@ -5539,6 +5568,8 @@ export function buildAssistantResponseMetadata(
     summary = result.autoDisabledProvider
       ? `${result.autoDisabledProvider.displayName} stopped before returning an answer.`
       : 'No usable answer was returned.';
+  } else if (result.artifacts?.stoppedWithoutChanges) {
+    summary = 'The requested workspace edit was not completed.';
   } else if (result.artifacts?.stoppedAtAnnouncement) {
     // Ahead of the attempt count. "Completed after 2 model attempts" headed a
     // turn whose whole reply was "I will now edit README.md …" — nothing was
@@ -5700,6 +5731,19 @@ export function buildAssistantResponseMetadata(
           type: resource.type,
           sourceName: resource.sourceName,
           ...(typeof resource.score === 'number' ? { score: resource.score } : {}),
+        })),
+      }
+      : {}),
+    ...(result.toolGrantSuggestions?.length
+      ? {
+        toolGrantSuggestions: result.toolGrantSuggestions.slice(0, 3).map(suggestion => ({
+          key: suggestion.key,
+          kind: suggestion.kind,
+          label: suggestion.label,
+          reason: suggestion.reason,
+          toolCount: suggestion.toolCount,
+          matchedTools: [...suggestion.matchedTools],
+          ...(suggestion.switchedOff ? { switchedOff: true } : {}),
         })),
       }
       : {}),

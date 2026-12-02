@@ -1,9 +1,13 @@
 # Configuration Reference
 
-Ask/Auto/Bypass are temporary session modes selected with **AtlasMind: Set Approval Mode**, not a
-persisted setting. Ask uses `toolApprovalMode`; Auto reviews eligible requests through synthesis
-routing; Bypass grants eligible prompts. Workflow and terminal-write settings still constrain action.
-A repository cannot select a more permissive session mode for the operator.
+Ask / Accept edits / Auto / Bypass are session approval levels selected with **AtlasMind: Set Approval
+Mode**; each lets through everything the one before it does (`SESSION_APPROVAL_LEVELS` in
+`src/core/approvalModes.ts`). Ask uses `toolApprovalMode`; Accept edits adds reads, workspace edits
+other than deletions, and `terminal-read` checks; Auto adds a synthesis-routed reviewer for commits and
+package scripts; Bypass waives everything below the non-bypassable ceiling. Nothing waives a fresh
+approval after untrusted content. A session starts at `approvals.startupMode`, read from the user
+value only. Workflow and terminal-write settings still constrain action, and a repository cannot select
+a more permissive level for the operator.
 
 All AtlasMind settings live under the `atlasmind.*` namespace in VS Code.
 You can change them through the searchable, page-based Settings workspace (**AtlasMind: Open Settings Panel**) or directly in `.vscode/settings.json`.
@@ -136,7 +140,8 @@ When either mode is set to `auto`, the task profiler infers the appropriate leve
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `atlasmind.toolApprovalMode` | `string` | `"ask-on-write"` | Approval policy for tool execution. One of `always-ask`, `ask-on-write`, `ask-on-external`, `allow-safe-readonly`. |
+| `atlasmind.toolApprovalMode` | `string` | `"ask-on-write"` | Approval policy for tool execution at the Ask level. One of `always-ask`, `ask-on-write`, `ask-on-external`, `allow-safe-readonly`. |
+| `atlasmind.approvals.startupMode` | `string` | `"ask"` | The session approval level a session starts at: `ask`, `accept-edits`, `auto` or `bypass`. `scope: application`, and `readStartupApprovalMode` reads `inspect().globalValue` only — a workspace or folder value is ignored and named in the output channel, an unrecognised value reads as `ask`, and an untrusted workspace starts at `ask` whatever the value. Starting there raises no confirmation, because setting it was the deliberate act. |
 | `atlasmind.allowTerminalWrite` | `boolean` | `false` | Permit write-capable subprocesses such as installs and commits after explicit approval. |
 | `atlasmind.security.untrustedEscalationScope` | `string` | `"third-party"` | After a task has read untrusted content, a write, command or network call needs a **fresh** approval that Autopilot and Bypass Approvals cannot answer; reads stay free. `third-party` escalates after fetched pages, MCP answers, `gh` output, another agent's answer or any unidentified tool; `workspace-and-third-party` also after repository files, attachments and editor chat context. No `off` value — the release valve is *Allow for this task, I've seen the source* on the approval. An unrecognised value reads as the stricter scope. See `src/core/contextProvenance.ts`. |
 | `atlasmind.dryRun.enabled` | `boolean` | `false` | Dry run — *show me what would happen, nothing executes*. While on, a tool call runs only when it is a built-in skill `DRY_RUN_BUILTIN_TABLE` grades `local-read` (or `args` with arguments that classify as a read, e.g. `atlasmind-settings` `get`); everything else — writes, subprocesses (including `npm test`), git changes, network reads, MCP tools, workspace-scanned and synthesised skills, unknown names, `agent-handoff` — is answered with a `[DRY RUN — nothing was executed]` description naming the action, category, risk, rule and whether it would have asked for approval, with the arguments redacted. Simulated calls raise no approval, take no checkpoint, run no verifier, fire no tool webhook and absorb no provenance; a skill allowed to run gets a skill context whose every effect method throws. Worktree isolation and ACP tool delegation are off for a dry turn, and `find-tool` does not search Resource Discovery. Model calls (including the quarantined reader) still run and still cost money. **Outside the tool loop too** (`src/core/dryRunHost.ts`): routines and `/ship`, promotions, rollbacks and remediation, dashboard git and `gh` writes (reads still run), Director and Buzz sends, webhooks, MCP calls from any panel, terminal sends and run plans, installers, the portal deploy, website setup, engine launches, the local CI container, `/bootstrap`, live-service probes and AtlasMind's automatic writes are recorded in the same ledger instead of done, and a pressed button raises a notice saying so; a save an operator presses a button to make still happens. **Sticky for the turn**: on applies to the next tool call, off from the next turn. `scope: application` — user settings only, so a repository's workspace settings cannot change it. A value that is set but not `true`/`false` reads as **on**. See `src/core/dryRun.ts`. |
@@ -246,6 +251,7 @@ Integration with [Buzz](https://buzz.xyz) — the open-source, Nostr-based works
 | `atlasmind.acp.toolsEnabled` | `boolean` | `false` | **Let subscription agents act** — standing authorization for ACP operations on a routed tool-backed turn. The Orchestrator must separately authorize the exact provider request; ordinary ACP completions remain settings-isolated, receive no configured MCP servers, and have no permission policy even while this is on. On an authorized turn AtlasMind sends no function schemas, stands down its own tool loop, automatically answers each readable permission request with `allow_once`, and logs the risk/category/action instead of opening a dialog. An empty `acp.mcpServers` allowlist does not disable built-in tools. Turning the setting off is checked live and stops later requests; `allow_always` is never selected, and a missing or throwing gate still refuses. |
 | `atlasmind.acp.mcpServers` | `array` | `[]` | Names of MCP servers an ACP agent may connect to. Empty by default, and only consulted when `acp.toolsEnabled` is on. Servers whose credentials live in SecretStorage are never forwarded — that would copy a key given to AtlasMind into another vendor's process — nor are HTTP/SSE servers, whose headers carry bearer tokens. Skipped servers are reported in the output channel. |
 | `atlasmind.buzz.agentBindings` | `object` | `{}` | Map a Buzz identity (`npub…` or 64-char hex) to one AtlasMind agent id, or to a list of them, so inbound work from that Buzz agent lands with the right specialist. With several, the first owns the work — a follow-up has exactly one owner — and the rest are recorded as also-relevant. Unbound identities stay unassigned. |
+| `atlasmind.buzz.revokedIdentities` | `array` | `[]` | Buzz identities AtlasMind no longer trusts (`{ pubkey, reason?, revokedAt? }`, `pubkey` an `npub` or hex key). Messages from a revoked identity, and from any agent whose verified NIP-OA owner is revoked, are dropped before they become work. Read from every scope as a union — a revocation anywhere wins. Does not revoke the identity in Buzz; **AtlasMind: Revoke a Buzz Identity** shows the owner the `buzz agents archive` command |
 | `atlasmind.buzz.allowRemoteRelay` | `boolean` | `false` | Allow a non-local Buzz relay URL. When `false`, only loopback/localhost relays are used so project data stays on-machine. |
 
 ### Where to set these
@@ -356,7 +362,11 @@ confirmation after the live queue and committed workflow have passed validation.
 | `atlasmind.ci.localRunner.workflowFile` | `string` | `"trusted-local-ci.yml"` | Filename inside `.github/workflows`. The committed file is re-read and safety-validated before every start. |
 | `atlasmind.ci.localRunner.trustedBranch` | `string` | `"develop"` | Exact branch required in the workflow, queued run and current checkout. |
 | `atlasmind.ci.localRunner.runnerLabel` | `string` | `"atlasmind-trusted-linux-{arch}"` | Dedicated `--no-default-labels` routing label. `{arch}` comes from Docker (`x64` or `arm64`). A duplicate workflow or registered runner refuses. |
-| `atlasmind.ci.localRunner.image` | `string` | pinned GitHub runner digest | Container image. AtlasMind auto-pulls only digest-pinned references and always runs the resolved immutable image id. An installed local derivative may be selected by tag and is resolved before use. |
+| `atlasmind.ci.localRunner.image` | `string` | GitHub runner 2.338.2 by digest | Container image. AtlasMind auto-pulls only digest-pinned references and always runs the resolved immutable image id. An installed local derivative may be selected by tag and is resolved before use. The runner registers with `--disableupdate`, and inspecting warns when the pinned version is behind GitHub's latest release. |
+| `atlasmind.ci.localRunner.additionalCaFile` | `string` | `""` | Absolute path to the public root certificate (one PEM block) of a TLS-inspection proxy or antivirus. Set with `additionalCaSha256`. Verified (one certificate, no private key, fingerprint matches, self-signed CA, in date), sent over stdin, re-checked inside the container and added to its trust store; the container is root only for that step. Never disables TLS verification. |
+| `atlasmind.ci.localRunner.additionalCaSha256` | `string` | `""` | The SHA-256 fingerprint the root must match (64 hex characters; colons accepted). |
+| `atlasmind.ci.gateQueue.lockPath` | `string` | `""` | Absolute path of the machine-wide CI gate queue lock directory. When set, the local runner (both routes) waits for it after confirmation and holds it until its container exits. Format: the directory, plus `owner.txt` = `<owner> - pid <pid> - started <ISO time>`. Machine-scoped. |
+| `atlasmind.ci.gateQueue.staleHours` | `number` | `3` | Age after which a queue lock is abandoned and may be taken over (0.25–48). Age only; a pid is never used. |
 | `atlasmind.ci.localRunner.maxCpus` | `number` | `8` | CPU ceiling after the host reserve (25%, never fewer than 2 CPUs, measured on the real machine rather than the Docker/WSL VM) and the testing resource share; minimum viable allocation is 2. |
 | `atlasmind.ci.localRunner.maxMemoryGb` | `number` | `16` | Memory ceiling after the host reserve (25%, never less than 8 GB, measured on the real machine rather than the Docker/WSL VM) and the testing resource share; minimum viable allocation is 4 GB. Container swap is disabled. |
 | `atlasmind.testing.resourceShare` | `number` | `50` | The sliding scale for local test execution: the percentage of the computer's CPUs and memory that tests and checks may use. Read by the auto-verify run, the test-run skill, the Pipeline "Run here" route and the local CI container alike. The budget is the lower of this share and what the OS reserve (25%, ≥2 CPUs / 8 GB) leaves. Machine-scoped. |
@@ -406,6 +416,7 @@ never values. Your own terminals, routines, the Delivery run plan and promotions
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
+| `atlasmind.toolGrants.suggestInChat` | `boolean` | `true` | Shows chips under a chat reply when a request could use an installed tool chat may not use yet — a connected MCP server, a custom skill, or a skill the user switched off — offering to enable it for this chat, this project or all projects. Off hides the chips only; grants already made keep working. Suggestions come from a published term table (`suggestToolGrants`), never a model. Grants themselves are not a setting: they live in VS Code `workspaceState` and `globalState` (under the keys `toolGrants.project` and `toolGrants.global`, with the extension prefix), or in memory for one chat, so a repository's `.vscode/settings.json` cannot grant itself a tool. `scope: window`. |
 | `atlasmind.terminal.passEnvironment` | `string[]` | `[]` | Exact names to pass unchanged although they are credential-shaped, e.g. `["NPM_TOKEN"]`. Each entry must be a plain variable name (`^[A-Za-z_][A-Za-z0-9_]{0,127}$`); anything else is reported and ignored, never cleaned into a name (`parsePassEnvironmentList`). Matched exactly on macOS and Linux, case-insensitively on Windows. `scope: machine`, and only the user value is read (`readPassEnvironmentSetting`) — a workspace or folder value is ignored, so a repository cannot choose which of your credentials an agent command receives. Also handed to the ACP agent process, and part of its settings stamp, so a change replaces a live agent rather than reusing it. The CLI reads the same list from `ATLASMIND_PASS_ENVIRONMENT` (comma-separated). |
 
 ## Guided GitHub workflow
@@ -676,8 +687,9 @@ nothing, which is true and is only half the sentence: it is also the one read ca
 your data *off the machine*. A connected MCP server's `get_customer_data` classifies there on its name
 alone, so under the default mode it ran and sent whatever it was asked for with no prompt at all. The
 dialog volume that exemption bought is handled by the mechanism built for it instead — the first
-approval of a task can allow the category for the rest of it, so it is one dialog per task rather than
-one per call. `allow-safe-readonly` still lets it through, because that mode asks *did this change
+approval of a task offers **Allow all … for this task** (`allow-category`), so it is one dialog per
+kind of action per task rather than one per call. (That button was only wired up in v0.517.0; this
+paragraph described it before it existed.) `allow-safe-readonly` still lets it through, because that mode asks *did this change
 something?* and the honest answer is no.
 
 `ask-on-external` asks *did this leave the machine?*; `allow-safe-readonly` asks *did this change

@@ -217,6 +217,7 @@ The session drawer above the transcript starts closed and remembers your choice 
 | `AtlasMind: Manage Model Providers` | Add credentials, configure providers, refresh models, run health checks |
 | `AtlasMind: Specialist Integrations` | Credentials for search, voice, image and video services |
 | `AtlasMind: Manage MCP Servers` | Connect external tool servers |
+| `AtlasMind: Manage Chat Tool Access` | Choose which connected MCP servers and skills chat may use — this chat, this project or all projects — or turn one off. Also the inline action on a server in the MCP Servers tree |
 | `AtlasMind: Resource Discovery` | Find, add and export agentic resources |
 | `AtlasMind: Manage Agents` | Create and configure agents |
 | `AtlasMind: Compare Models on a Prompt` | Run one prompt across your models and compare, with an optional scoring judge |
@@ -256,6 +257,11 @@ The session drawer above the transcript starts closed and remembers your choice 
 | `AtlasMind: Set Buzz Agent Key` | Stores your key in the OS keychain. Empty removes it; cancel leaves it alone. Never written to settings or memory |
 | `AtlasMind: Fetch My Buzz Channels` | Asks Buzz which channels your key can see and offers them as a ticklist. **The only Buzz control that writes a setting** — and only the channel list, only after you confirm |
 | `AtlasMind: Copy Buzz ACP Agent Setup` | Copies a credential-free recipe for running AtlasMind as a Buzz agent |
+| `AtlasMind: Revoke a Buzz Identity` | Stops AtlasMind turning an identity's messages — and those of any agent it authorised — into work. Writes your own settings, and shows the `buzz agents archive` command for the identity's owner to run: AtlasMind holds no owner key and cannot revoke it in Buzz |
+| `AtlasMind: Trust a Revoked Buzz Identity Again` | Removes a revocation from your settings. One this workspace's settings also hold stays in force — a revocation anywhere wins |
+| `AtlasMind: Recommend Buzz Personas` | Suggests Buzz persona teams from your enabled agents, with the rule behind every member, and saves the one you accept to `.atlasmind/buzz-agents.json`. "Not now" is remembered until your agents change. Creates no Buzz identity |
+| `AtlasMind: Prepare Buzz Persona Deployment` | Writes a persona's manifest to AtlasMind's own storage, registers its harness in Buzz Desktop's custom-harness folder (never overwriting one AtlasMind did not register), and copies a credential-free recipe. In Buzz you pick the harness under Agent harness. Says when the persona's agents changed since it was last prepared. You create the identity in Buzz |
+| `AtlasMind: Verify Buzz Persona Deployment` | Copies a one-time check to post in a Buzz channel AtlasMind watches. The persona answers it without a model; AtlasMind verifies the signature and the owner's authorisation, and records the identity after you confirm the owner key. Needs Buzz inbound on. Stored on this machine only |
 
 ### Lens — reading your code
 
@@ -286,7 +292,7 @@ reports evidence it didn't inspect as *unassessed* rather than as absent.
 | Command | What it does |
 |---------|-------------|
 | `AtlasMind: Toggle Autopilot` | Turn the session-wide approval bypass on or off, no reload needed |
-| `AtlasMind: Set Approval Mode` | Choose Ask, Auto (model-reviewed), or Bypass for this extension session; also in Workflow, chat and the status bar |
+| `AtlasMind: Set Approval Mode` | Choose an approval level for this extension session — Ask, Accept edits, Auto (model-reviewed) or Bypass; each lets through everything the one before it does. Also in Workflow, chat and the status bar. A session starts at `atlasmind.approvals.startupMode` |
 | `AtlasMind: Toggle Dry Run` | Turn dry run on or off (`atlasmind.dryRun.enabled`, a user setting). While it is on, every tool call that would write, run a command, change git or reach the network is answered with a description instead of running; only AtlasMind's built-in local reads run, and the reply ends with a summary of what would have happened. It covers AtlasMind's own actions outside a turn as well — routines and `/ship`, promotions, dashboard git and GitHub writes, Director and Buzz sends, webhooks, terminal sends, installers and automatic memory writes are recorded instead of done, and a button you press tells you dry run stopped it. On applies to the next tool call; off waits for the next turn. Also reachable from the *Dry run* status bar item, shown only while it is on |
 | `AtlasMind: Prepare Sandbox Dependencies` | Install this folder's lockfile into a dependency volume, so commands that load installed packages can run in the execution sandbox under `require` — your own `node_modules` is never used there. The sandbox's one network-on step: it shows every engine command and what network access means first, mounts only `package.json` and the lockfile read-only, writes only into the volume, and skips install scripts unless you confirm a second warning. npm, pnpm and Yarn 1; a changed lockfile needs preparing again. Only on request, only in a trusted workspace, never in a dry run or for a scheduled routine |
 | `AtlasMind: Remove Sandbox Dependency Volumes` | List the dependency volumes AtlasMind prepared (they accumulate as lockfiles change) beside what this machine recorded, and remove the ones you pick after a confirmation — never one a running command still uses |

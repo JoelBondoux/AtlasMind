@@ -25,6 +25,8 @@ import type { McpServerRegistry, DetectedMcpServer } from '../mcp/mcpServerRegis
 import type { McpHeldTool, McpServerConfig, McpServerState, McpToolVerdict } from '../types.js';
 import { HELD_TOOL_ID_PATTERN } from '../mcp/mcpToolPins.js';
 import { ssotHomeRoot } from '../utils/workspaceRoots.js';
+import { toolGrantKey, type ToolGrantScope } from '../core/toolGrants.js';
+import { applyToolGrant, describeChatAccess, revokeToolGrant, type ToolGrantHost } from './toolGrantActions.js';
 
 // ── Validated message types from the webview ─────────────────────
 
@@ -51,7 +53,10 @@ type PanelMessage =
   | { type: 'importDetectedServer'; payload: { sourcePath: string; name: string; connect: boolean } }
   | { type: 'askAtlasConfigureMcp'; payload: { name: string } }
   // Tool pinning: approve one held tool. Opaque ids only.
-  | { type: 'approveHeldTool'; payload: { serverId: string; heldId: string } };
+  | { type: 'approveHeldTool'; payload: { serverId: string; heldId: string } }
+  // Chat access: whether chat agents may call this server's tools. A server id
+  // and a scope, nothing else; the host resolves both and confirms.
+  | { type: 'setChatAccess'; payload: { serverId: string; scope: 'project' | 'global' | 'off' } };
 
 interface AddServerPayload {
   editServerId?: string;
@@ -68,6 +73,11 @@ interface WizardConnectPayload {
   serverId: string;
   /** Collected input values keyed by input.key. May contain secret values. */
   inputs: Record<string, string>;
+}
+
+/** Services the panel may use beyond the registry. Optional so a panel opened without them still renders. */
+export interface McpPanelServices {
+  toolGrants?: ToolGrantHost;
 }
 
 interface McpPanelTarget {
@@ -94,11 +104,15 @@ export class McpPanel {
     registry: McpServerRegistry,
     onRefresh: () => void,
     target?: McpPanelTarget,
+    services?: McpPanelServices,
   ): void {
     const column = vscode.window.activeTextEditor?.viewColumn ?? vscode.ViewColumn.One;
 
     if (McpPanel.currentPanel) {
       McpPanel.currentPanel.currentTarget = target;
+      if (services) {
+        McpPanel.currentPanel.services = services;
+      }
       McpPanel.currentPanel.panel.reveal(column);
       McpPanel.currentPanel.update(registry);
       return;
@@ -118,7 +132,7 @@ export class McpPanel {
     const atlasIconUri = panel.webview.asWebviewUri(
       vscode.Uri.joinPath(context.extensionUri, 'media', 'icon.svg'),
     ).toString();
-    McpPanel.currentPanel = new McpPanel(panel, registry, onRefresh, atlasIconUri, target);
+    McpPanel.currentPanel = new McpPanel(panel, registry, onRefresh, atlasIconUri, target, services);
   }
 
   private constructor(
@@ -127,6 +141,7 @@ export class McpPanel {
     private readonly onRefresh: () => void,
     private readonly atlasIconUri: string,
     target?: McpPanelTarget,
+    private services: McpPanelServices = {},
   ) {
     this.panel = panel;
     this.currentTarget = target;
@@ -358,8 +373,43 @@ export class McpPanel {
       case 'approveHeldTool':
         await this.handleApproveHeldTool(message.payload.serverId, message.payload.heldId);
         return;
+      case 'setChatAccess':
+        await this.handleSetChatAccess(message.payload.serverId, message.payload.scope);
+        return;
     }
 
+    this.panel.webview.html = this.buildHtml();
+  }
+
+  // ── Chat access ──────────────────────────────────────────────
+
+  /**
+   * Allow or stop chat agents calling this server's tools. Granting goes
+   * through the same confirmation as a chat chip; turning it off removes the
+   * project and all-projects grants (a conversation's own grant ends with it).
+   */
+  private async handleSetChatAccess(serverId: string, scope: 'project' | 'global' | 'off'): Promise<void> {
+    const host = this.services.toolGrants;
+    const state = this.registry.listServers().find(server => server.config.id === serverId);
+    const key = state ? toolGrantKey({ kind: 'mcp-server', serverId }) : undefined;
+    if (!host || !state || !key) {
+      this.currentTarget = { page: 'servers', statusKind: 'warning', statusMessage: 'Chat access could not be changed for that server. Reopen the panel and try again.' };
+      this.panel.webview.html = this.buildHtml();
+      return;
+    }
+    let outcome: { ok: boolean; message: string };
+    if (scope === 'off') {
+      const project = await revokeToolGrant(host, { key, scope: 'project' });
+      const global = await revokeToolGrant(host, { key, scope: 'global' });
+      outcome = !project.ok ? project : !global.ok ? global : {
+        ok: true,
+        message: `${state.config.name} is no longer available to chat in this project or all projects. A grant made for one conversation ends with it.`,
+      };
+    } else {
+      outcome = await applyToolGrant(host, { key, scope });
+    }
+    this.currentTarget = { page: 'servers', statusKind: outcome.ok ? 'success' : 'warning', statusMessage: outcome.message };
+    this.onRefresh();
     this.panel.webview.html = this.buildHtml();
   }
 
@@ -671,7 +721,11 @@ export class McpPanel {
       title: 'MCP Servers',
       cspSource: this.panel.webview.cspSource,
       extraCss: MCP_EXTRA_CSS,
-      bodyContent: buildBody(servers, this.atlasIconUri, this.currentTarget),
+      bodyContent: buildBody(servers, this.atlasIconUri, this.currentTarget, serverId => {
+        const host = this.services.toolGrants;
+        const key = toolGrantKey({ kind: 'mcp-server', serverId });
+        return host && key ? host.toolGrants.scopesFor(key) : undefined;
+      }),
       scriptContent: buildMcpScript(this.currentTarget, servers, this.envScanner.getCached(), this.atlasIconUri),
     });
   }
@@ -679,13 +733,18 @@ export class McpPanel {
 
 // ── HTML helpers ──────────────────────────────────────────────────
 
-function buildBody(servers: McpServerState[], atlasIconUri: string, target?: McpPanelTarget): string {
+/** Where chat may use a server's tools, or `undefined` when the panel cannot tell. */
+type ChatAccessLookup = (serverId: string) => ToolGrantScope[] | undefined;
+
+function buildBody(servers: McpServerState[], atlasIconUri: string, target?: McpPanelTarget, chatAccess: ChatAccessLookup = () => undefined): string {
   const connectedCount = servers.filter(server => server.status === 'connected').length;
   const enabledCount = servers.filter(server => server.config.enabled).length;
   const heldCount = servers.reduce((total, server) => total + (server.heldTools?.length ?? 0), 0);
+  const chatCount = servers.filter(server => (chatAccess(server.config.id)?.length ?? 0) > 0).length;
+  const chatKnown = servers.some(server => chatAccess(server.config.id) !== undefined);
   const serverRows = servers.length === 0
     ? '<p class="muted">No MCP servers configured yet.</p>'
-    : servers.map(server => renderServerCard(server, atlasIconUri)).join('');
+    : servers.map(server => renderServerCard(server, atlasIconUri, chatAccess(server.config.id))).join('');
   const recommendedOptions = buildRecommendedStarterOptions(target?.recommendedServerId);
   const initialStatusMessage = escapeHtml(
     target?.statusMessage ?? 'Choose a recommended starter or enter a custom endpoint below. AtlasMind will save the config and show connection progress here.',
@@ -704,13 +763,14 @@ function buildBody(servers: McpServerState[], atlasIconUri: string, target?: Mcp
     <div>
       <p class="eyebrow">External tools</p>
       <h1>MCP Servers</h1>
-      <p class="hero-copy">Manage external Model Context Protocol servers from a workspace-style surface instead of a single stack of cards and form fields. Connected server tools become AtlasMind skills.</p>
+      <p class="hero-copy">Manage external Model Context Protocol servers from a workspace-style surface instead of a single stack of cards and form fields. Connected server tools become AtlasMind skills, but chat agents may call them only once you allow it — per server, for one chat, this project, or all projects. Every call still goes through tool approval.</p>
     </div>
     <div class="hero-badges" aria-label="MCP summary">
       <button type="button" class="hero-badge hero-badge-button" data-hero-page-target="servers" data-search-query="" title="Open the configured server list.">${servers.length} configured</button>
       <button type="button" class="hero-badge hero-badge-button" data-hero-page-target="servers" data-search-query="status:connected" title="Filter the server list to connected MCP servers.">${connectedCount} connected</button>
       <button type="button" class="hero-badge hero-badge-button" data-hero-page-target="servers" data-search-query="state:enabled" title="Filter the server list to enabled MCP servers.">${enabledCount} enabled</button>
       ${heldCount > 0 ? `<button type="button" class="hero-badge hero-badge-button hero-badge-held" data-hero-page-target="servers" data-search-query="tools:held" title="Show the servers with tools waiting for review.">${heldCount} held for review</button>` : ''}
+      ${chatKnown ? `<button type="button" class="hero-badge hero-badge-button" data-hero-page-target="servers" data-search-query="chat:on" title="Show the servers chat agents may call.">${chatCount} available to chat</button>` : ''}
     </div>
   </div>
 
@@ -1098,7 +1158,7 @@ export function buildWizardServerConfig(
   };
 }
 
-function renderServerCard(state: McpServerState, atlasIconUri: string): string {
+function renderServerCard(state: McpServerState, atlasIconUri: string, chatScopes?: ToolGrantScope[]): string {
   const { config, status, error, tools } = state;
   const statusClass = `status-${status}`;
   const statusLabel = status.charAt(0).toUpperCase() + status.slice(1);
@@ -1123,7 +1183,7 @@ function renderServerCard(state: McpServerState, atlasIconUri: string): string {
         filter matched the servers it was meant to exclude, and "enabled" was
         never in the haystack at all so it matched nothing. Prefixed tokens
         cannot collide as substrings. */ ''}
-  <div class="server-card" data-server-search="${escapeHtml([config.name, status, `status:${status}`, `state:${config.enabled ? 'enabled' : 'disabled'}`, (state.heldTools?.length ?? 0) > 0 ? 'tools:held' : '', config.transport, toolSummary, config.url ?? config.command ?? ''].join(' ').toLowerCase())}">
+  <div class="server-card" data-server-search="${escapeHtml([config.name, status, `status:${status}`, `state:${config.enabled ? 'enabled' : 'disabled'}`, (state.heldTools?.length ?? 0) > 0 ? 'tools:held' : '', chatScopes === undefined ? '' : chatScopes.length > 0 ? 'chat:on' : 'chat:off', config.transport, toolSummary, config.url ?? config.command ?? ''].join(' ').toLowerCase())}">
     <div class="server-header">
       <span class="status-dot ${statusClass}" title="${escapeHtml(statusLabel)}"></span>
       <strong>${escapeHtml(config.name)}</strong>
@@ -1148,9 +1208,36 @@ function renderServerCard(state: McpServerState, atlasIconUri: string): string {
       })}
     </div>` : ''}
     <div class="tool-summary">${toolRows}</div>
+    ${renderChatAccessRow(config.id, config.name, chatScopes)}
     ${renderHeldTools(state)}
   </div>
   `;
+}
+
+/**
+ * Whether chat agents may call this server's tools. Said on the card because
+ * "connected • 14 tools" read as "chat can use these" when no agent could.
+ */
+export function renderChatAccessRow(serverId: string, serverName: string, scopes: readonly ToolGrantScope[] | undefined): string {
+  if (scopes === undefined) {
+    return '';
+  }
+  const id = escapeHtml(serverId);
+  const name = escapeHtml(serverName);
+  const allow = (scope: 'project' | 'global', label: string): string => scopes.includes(scope)
+    ? ''
+    : `<button type="button" class="btn-small" data-action="chat-access" data-id="${id}" data-scope="${scope}" title="Let AtlasMind chat agents call the tools of ${name} ${scope === 'project' ? 'in this project' : 'in every project'}. You confirm first.">${label}</button>`;
+  const statusText = scopes.length === 0
+    ? '<strong>Off</strong> — AtlasMind chat agents cannot call these tools. Allow it here, or from the chip chat shows when a request could use them.'
+    : `<strong>${escapeHtml(describeChatAccess(scopes))}</strong> — chat agents may call these tools; each call still goes through tool approval.`;
+  return `<div class="chat-access-row" data-chat-access="${scopes.length > 0 ? 'on' : 'off'}">
+      <span class="chat-access-label">Chat access: ${statusText}</span>
+      <span class="chat-access-actions">
+        ${allow('project', 'Allow in this project')}
+        ${allow('global', 'Allow in all projects')}
+        ${scopes.some(scope => scope !== 'session') ? `<button type="button" class="btn-small" data-action="chat-access" data-id="${id}" data-scope="off" title="Stop chat agents calling the tools of ${name}.">Turn off</button>` : ''}
+      </span>
+    </div>`;
 }
 
 const HELD_VERDICT_LABELS: Record<McpToolVerdict, string> = {
@@ -1352,6 +1439,12 @@ const MCP_EXTRA_CSS = `
   .tool-list ul { margin: 4px 0 0 16px; padding: 0; list-style: disc; }
   .tool-list li { font-size: 0.85em; margin-bottom: 2px; }
   .tool-summary { margin-top: 6px; }
+  .chat-access-row { margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 0.88em; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--atlas-border); }
+  /* Off is dashed, on is solid — the state is also in the words, and the edge
+     keeps the one colour that clears 3:1 against the card in every theme. */
+  .chat-access-row[data-chat-access="off"] { border-style: dashed; }
+  .chat-access-label { flex: 1 1 280px; }
+  .chat-access-actions { display: inline-flex; gap: 6px; flex-wrap: wrap; }
   .hero-badge-held { border-color: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 60%, var(--atlas-border)); }
   .held-callout { margin-bottom: 12px; border-color: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 55%, var(--atlas-border)); }
   .held-callout h3 { margin: 0 0 6px; }
@@ -1872,6 +1965,8 @@ function buildMcpScript(target?: McpPanelTarget, servers: McpServerState[] = [],
       vscode.postMessage({ type: 'discussPanelStatus' });
     } else if (action === 'approve-held') {
       vscode.postMessage({ type: 'approveHeldTool', payload: { serverId: id, heldId: btn.dataset.heldId } });
+    } else if (action === 'chat-access') {
+      vscode.postMessage({ type: 'setChatAccess', payload: { serverId: id, scope: btn.dataset.scope } });
     }
   });
 
@@ -2720,6 +2815,18 @@ export function validatePanelMessage(raw: unknown): PanelMessage | null {
       if (typeof serverId !== 'string' || !/^[A-Za-z0-9._:-]{1,160}$/.test(serverId)) { return null; }
       if (typeof heldId !== 'string' || !HELD_TOOL_ID_PATTERN.test(heldId)) { return null; }
       return { type: 'approveHeldTool', payload: { serverId, heldId } };
+    }
+    case 'setChatAccess': {
+      // A server id and a scope from a closed set. The host resolves the server
+      // and confirms any grant; nothing here can name a tool or a scope it made up.
+      const p = msg['payload'];
+      if (typeof p !== 'object' || p === null) { return null; }
+      const pp = p as Record<string, unknown>;
+      const serverId = pp['serverId'];
+      const scope = pp['scope'];
+      if (typeof serverId !== 'string' || !/^[A-Za-z0-9._:-]{1,160}$/.test(serverId)) { return null; }
+      if (scope !== 'project' && scope !== 'global' && scope !== 'off') { return null; }
+      return { type: 'setChatAccess', payload: { serverId, scope } };
     }
     default:
       return null;
