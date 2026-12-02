@@ -1,6 +1,8 @@
 /**
- * Manages runtime tool approval state for "Bypass Approvals" and "Autopilot"
- * modes. State is not persisted—clears on extension restart.
+ * Manages runtime tool approval state: the session level (Ask, Accept edits,
+ * Auto, Bypass — Bypass is the "Autopilot" state) and the per-task grants
+ * ("Allow all … for this task", "Bypass Approvals", "I've seen the source").
+ * State is not persisted; a new session starts at `atlasmind.approvals.startupMode`.
  */
 
 import type {
@@ -11,11 +13,15 @@ import type {
   ToolRiskCategory,
 } from '../types.js';
 import { isToolBypassable } from './toolPolicy.js';
+import { isSessionApprovalMode, sessionModeWaives } from './approvalModes.js';
 import type { ApprovalReviewInput, ApprovalReviewResult, SessionApprovalMode } from './approvalModes.js';
+
+/** The levels below Bypass; Bypass itself is `state.autopilot`. */
+type NonBypassLevel = Exclude<SessionApprovalMode, 'bypass'>;
 
 export class ToolApprovalManager {
   private state: ToolApprovalState = { autopilot: false };
-  private autoReview = false;
+  private level: NonBypassLevel = 'ask';
   private approvalRevision = 0;
   private taskIntents = new Map<string, string>();
   private pendingReviewInputs = new Map<string, ApprovalReviewInput>();
@@ -47,7 +53,7 @@ export class ToolApprovalManager {
   }
 
   getApprovalMode(): SessionApprovalMode {
-    return this.state.autopilot ? 'bypass' : this.autoReview ? 'auto' : 'ask';
+    return this.state.autopilot ? 'bypass' : this.level;
   }
 
   getApprovalRevision(): number { return this.approvalRevision; }
@@ -60,14 +66,24 @@ export class ToolApprovalManager {
   }
 
   setApprovalMode(mode: SessionApprovalMode): void {
-    if (!['ask', 'auto', 'bypass'].includes(mode)) { return; }
+    if (!isSessionApprovalMode(mode)) { return; }
     this.approvalRevision += 1;
-    this.autoReview = mode === 'auto';
+    this.level = mode === 'bypass' ? 'ask' : mode;
     this.state = { autopilot: mode === 'bypass' };
     this.bypassedCategories.clear();
     this.acknowledgedTaint.clear();
     if (mode === 'bypass') {
       this.settleMatchingPending(request => this.canResolveFromScope(request, 'autopilot'), 'autopilot');
+    } else if (mode !== 'ask') {
+      // Cards already on screen that the new level answers are answered by it,
+      // as Bypass does. Only ordinary cards: one that lists its own decisions
+      // (a fresh approval after untrusted content, a generated-skill review)
+      // was raised precisely so a standing grant could not answer it.
+      this.settleMatchingPending(
+        request => request.allowedDecisions === undefined
+          && sessionModeWaives(mode, { category: request.category, risk: request.risk, summary: request.summary }, request.toolName),
+        'allow-once',
+      );
     }
     if (mode === 'auto') { void this.reviewPendingApprovals(this.approvalRevision); }
     // Existing subscribers also refresh the selected mode when the legacy
@@ -80,7 +96,7 @@ export class ToolApprovalManager {
   }
 
   enableAutopilot(): void {
-    this.autoReview = false;
+    this.level = 'ask';
     this.approvalRevision += 1;
     this.state.autopilot = true;
     this.settleMatchingPending(
@@ -91,7 +107,7 @@ export class ToolApprovalManager {
   }
 
   disableAutopilot(): void {
-    this.autoReview = false;
+    this.level = 'ask';
     this.approvalRevision += 1;
     this.state.autopilot = false;
     this.notifyAutopilotChange(false);
@@ -142,7 +158,7 @@ export class ToolApprovalManager {
     // only after its `await` resumed. Tool calls run concurrently, so the other
     // gates remained visible (and could add more cards) during that gap.
     if (decision === 'autopilot') {
-      this.autoReview = false;
+      this.level = 'ask';
       this.approvalRevision += 1;
       this.state.autopilot = true;
       this.settleMatchingPending(
@@ -155,6 +171,24 @@ export class ToolApprovalManager {
 
     if (decision === 'acknowledge-source') {
       this.acknowledgeTaint(request.taskId, request.category);
+      this.settleMatchingPending(
+        candidate => candidate.id === requestId
+          || (candidate.taskId === request.taskId
+            && candidate.category === request.category
+            && this.isDecisionAllowed(candidate, decision)
+            && isToolBypassable({ category: candidate.category, risk: candidate.risk, summary: candidate.summary })),
+        decision,
+      );
+      return true;
+    }
+
+    if (decision === 'allow-category') {
+      // "Yes, and stop asking about this kind of action for this task" — what
+      // `bypassCategory` was written for and nothing called. Settles the other
+      // cards of the same task and category already on screen, under the same
+      // two limits as every other grant: the ceiling, and a card that lists
+      // its own decisions without this one.
+      this.bypassCategory(request.taskId, request.category);
       this.settleMatchingPending(
         candidate => candidate.id === requestId
           || (candidate.taskId === request.taskId
@@ -224,6 +258,7 @@ export class ToolApprovalManager {
    *
    * Returns true if the invocation is bypassable at all **and** one of:
    *   - Autopilot is enabled, OR
+   *   - The session level (Accept edits, Auto) lets this kind of call through, OR
    *   - The current task has full bypass, OR
    *   - The current task has bypassed this specific category, OR
    *   - The operator acknowledged this category for the task after it read
@@ -235,7 +270,7 @@ export class ToolApprovalManager {
    * **first**, so no bypass state can reach past it — including a bypass that
    * was granted before the ceiling existed in this session.
    */
-  shouldBypass(taskId: string | undefined, policy: ToolInvocationPolicy): boolean {
+  shouldBypass(taskId: string | undefined, policy: ToolInvocationPolicy, toolName?: string): boolean {
     if (!isToolBypassable(policy)) {
       return false;
     }
@@ -243,6 +278,10 @@ export class ToolApprovalManager {
     const category = policy.category;
 
     if (this.state.autopilot) {
+      return true;
+    }
+
+    if (sessionModeWaives(this.level, policy, toolName)) {
       return true;
     }
 
@@ -279,7 +318,7 @@ export class ToolApprovalManager {
    */
   reset(): void {
     this.taskIntents.clear();
-    this.autoReview = false;
+    this.level = 'ask';
     this.approvalRevision += 1;
     this.state = { autopilot: false };
     this.bypassedCategories.clear();

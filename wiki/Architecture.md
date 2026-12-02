@@ -393,6 +393,11 @@ dependent subtasks, and a tainted turn is not delegated to an ACP agent's own to
 `atlasmind.security.untrustedEscalationScope`. Shared types: `ProvenanceClass`, `ProvenanceSource`,
 `TurnProvenance`, `UntrustedEscalationScope`, `TaintDecision`, `TaintEscalation` and `ToolApprovalGateMeta`;
 `ToolApprovalDecision` gains `acknowledge-source`.
+Since 0.517.0 `ToolApprovalDecision` also has `allow-category` ("Allow all … for this task"), and
+`SessionApprovalMode` is the four-level ladder `ask` · `accept-edits` · `auto` · `bypass`, declared with
+what each lets through, and what no level waives, in `approvalModes.ts`. Every built-in skill is
+classified by name in `toolPolicy.classifyBuiltinToolInvocation`; the name-based fallback serves only
+tools AtlasMind does not ship.
 Since 0.501.0 the gate answers with `ToolApprovalGateResult`, which may carry a `sandboxSession` the call must be
 bound to and a `ToolApprovalAudit`, recorded on `ToolExecutionArtifact.approval`.
 

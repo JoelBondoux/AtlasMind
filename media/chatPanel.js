@@ -1704,7 +1704,7 @@
 
       var allowedDecisions = Array.isArray(request.allowedDecisions) && request.allowedDecisions.length > 0
         ? request.allowedDecisions
-        : ['allow-once', 'bypass-task', 'autopilot', 'deny'];
+        : ['allow-once', 'allow-category', 'bypass-task', 'autopilot', 'deny'];
       var decisionLabels = request.decisionLabels || {};
       var actions = document.createElement('div');
       actions.className = 'approval-actions';
@@ -1712,6 +1712,7 @@
         var decision = allowedDecisions[decisionIndex];
         var label = decisionLabels[decision]
           || (decision === 'allow-once' ? 'Allow Once'
+            : decision === 'allow-category' ? 'Allow all of this kind for this task'
             : decision === 'bypass-task' ? 'Bypass Approvals'
               : decision === 'autopilot' ? 'Autopilot'
                 : decision === 'acknowledge-source' ? 'Allow for this task — I’ve seen the source'
@@ -5331,11 +5332,12 @@
       renderRecoveryNotice(state.recoveryNotice);
       if (toggleAutopilotBtn) {
         var approvalMode = state.approvalMode || (state.autopilotEnabled ? 'bypass' : 'ask');
-        var modeLabel = approvalMode === 'auto' ? 'Auto' : approvalMode === 'bypass' ? 'Bypass' : 'Ask';
+        var modeLabel = approvalMode === 'accept-edits' ? 'Accept edits'
+          : approvalMode === 'auto' ? 'Auto' : approvalMode === 'bypass' ? 'Bypass' : 'Ask';
         var approvalModeLabel = document.getElementById('approvalModeLabel');
         if (approvalModeLabel) { approvalModeLabel.textContent = modeLabel; }
         toggleAutopilotBtn.dataset.approvalMode = approvalMode;
-        toggleAutopilotBtn.title = 'Approvals: ' + modeLabel + ' — choose Ask, Auto (model-reviewed), or Bypass';
+        toggleAutopilotBtn.title = 'Approvals: ' + modeLabel + ' — choose Ask, Accept edits, Auto (model-reviewed), or Bypass';
         toggleAutopilotBtn.setAttribute('aria-label', toggleAutopilotBtn.title);
       }
 

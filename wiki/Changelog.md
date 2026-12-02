@@ -19,6 +19,29 @@ Older entries below describe the software as it was at the time and are delibera
 
 ---
 
+## v0.527.0 -- Far fewer approval prompts
+
+Twenty-two of AtlasMind's own tools asked for approval as if they were unknown external services, and
+neither Autopilot nor Bypass could silence them. Among them were diagnostics, framework detection,
+log reading and package scripts, so one "fix this" turn could raise around twenty cards. Every built-in
+tool is now classified on purpose. Local reads no longer ask. `npm-scripts` asks exactly what the same
+`npm run` through the terminal asks, and a test fails if a built-in ever falls back to the unknown-tool
+rule again.
+
+Approvals now come in four levels, and each one lets through everything the level before it does:
+
+- **Ask** follows `atlasmind.toolApprovalMode`.
+- **Accept edits** also lets through reads, file and memory changes in the workspace, and checks
+  (tests, lint, build, typecheck). Deleting still asks.
+- **Auto** adds a model reviewer for commits and package scripts.
+- **Bypass** lets everything through unless the agent reaches outside its task.
+
+Even under Bypass, AtlasMind asks before a change on another machine that can't be undone, and before
+any action that follows the agent reading untrusted content. Every ordinary card now offers **Allow all …
+for this task**, so one answer covers that kind of action until the task ends.
+`atlasmind.approvals.startupMode` sets the level each session starts at. It is read from your user
+settings only, and an untrusted workspace always starts at Ask.
+
 ## v0.526.0 -- Chips to let chat use an installed tool
 
 A connected MCP server used to read "connected" while no chat agent could call it. Now, when a

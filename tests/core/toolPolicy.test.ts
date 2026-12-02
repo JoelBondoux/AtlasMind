@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { classifyToolInvocation, requiresToolApproval } from '../../src/core/toolPolicy.ts';
+import {
+  classifyBuiltinToolInvocation,
+  classifyToolInvocation,
+  isToolBypassable,
+  requiresToolApproval,
+} from '../../src/core/toolPolicy.ts';
+import { DRY_RUN_BUILTIN_TABLE } from '../../src/core/dryRun.ts';
 
 describe('classifyToolInvocation terminal safety', () => {
   it('classifies node inline execution as terminal-write', () => {
@@ -217,8 +223,10 @@ describe('MCP tools are graded for what they do, not for their namespace', () =>
     // `web-fetch` contains "fetch". Matching a read verb anywhere in a *local*
     // tool name would make it a plain read — and the CLI gate, which permits
     // read-only tooling without opt-in, would start permitting network calls.
-    expect(classifyToolInvocation('web-fetch', { url: 'https://example.com' }).category).toBe('network');
-    expect(classifyToolInvocation('http-request', {}).category).toBe('network');
+    // They are classified by name now, as remote reads — never as plain reads.
+    expect(classifyToolInvocation('web-fetch', { url: 'https://example.com' }).category).toBe('network-read');
+    expect(classifyToolInvocation('http-request', {}).category).toBe('network-read');
+    expect(classifyToolInvocation('http-request', { method: 'POST' }).category).toBe('network');
   });
 
   it('gates a remote read under every mode that asks about anything', () => {
@@ -249,5 +257,92 @@ describe('MCP tools are graded for what they do, not for their namespace', () =>
         expect(requiresToolApproval(mode, remote)).toBe(true);
       }
     }
+  });
+});
+
+describe('every built-in skill is classified on purpose', () => {
+  // `DRY_RUN_BUILTIN_TABLE`'s keys are asserted equal to the registered
+  // built-in ids by tests/core/dryRun.orchestrator.test.ts, so walking them
+  // walks the registry.
+  const BUILTIN_IDS = Object.keys(DRY_RUN_BUILTIN_TABLE);
+  const ARG_SHAPES: Array<Record<string, unknown>> = [
+    {}, { action: 'list' }, { action: 'run', script: 'build' }, { action: 'start', name: 'x' }, { action: 'apply' },
+  ];
+
+  it.each(BUILTIN_IDS)('%s never reaches the unknown-tool fallback', id => {
+    // The fallback grades a name with no read verb `network`/`high` — the pair
+    // no bypass may waive — so a built-in that reached it prompted under
+    // Autopilot as though it were an unidentified external tool.
+    for (const args of ARG_SHAPES) {
+      expect(classifyBuiltinToolInvocation(id, args), `${id} ${JSON.stringify(args)}`).toBeDefined();
+    }
+  });
+
+  it('agrees with the dry run about which built-ins are local reads', () => {
+    // Two surfaces, one fact: a skill the dry run trusts to run because every
+    // context call it makes is a read must not be graded as anything else here.
+    for (const [id, row] of Object.entries(DRY_RUN_BUILTIN_TABLE)) {
+      if (row.class !== 'local-read') { continue; }
+      expect(['read', 'git-read'], id).toContain(classifyToolInvocation(id, {}).category);
+    }
+  });
+
+  it('puts only genuinely irreversible remote changes at the ceiling', () => {
+    const atCeiling = BUILTIN_IDS.filter(id => !isToolBypassable(classifyToolInvocation(id, {})));
+    // git-push with no branch named cannot be pre-approved (see classifyGitPushInvocation).
+    expect(atCeiling).toEqual(['git-push']);
+    expect(isToolBypassable(classifyToolInvocation('http-request', { method: 'DELETE', url: 'https://x' }))).toBe(false);
+    expect(isToolBypassable(classifyToolInvocation('git-branch', { action: 'delete', remote: true }))).toBe(false);
+  });
+
+  it.each([
+    ['diagnostics', {}, 'read'],
+    ['framework-detect', {}, 'read'],
+    ['log-file-tail', { action: 'read' }, 'read'],
+    ['workspace-observability', {}, 'read'],
+    ['code-symbols', {}, 'read'],
+    ['memory-delete', { path: 'ideas/x.md' }, 'workspace-write'],
+    ['rename-symbol', {}, 'workspace-write'],
+    ['code-action', { action: 'list' }, 'read'],
+    ['code-action', { action: 'apply' }, 'workspace-write'],
+    ['test-run', {}, 'terminal-read'],
+    ['code-format', {}, 'terminal-write'],
+    ['npm-scripts', {}, 'read'],
+    ['npm-scripts', { action: 'list' }, 'read'],
+    ['debug-launch', {}, 'read'],
+    ['debug-launch', { action: 'start', name: 'Run' }, 'terminal-write'],
+    ['debug-session', { action: 'evaluate' }, 'terminal-write'],
+    ['debug-breakpoint', { action: 'add' }, 'workspace-write'],
+    ['web-fetch', { url: 'https://example.com' }, 'network-read'],
+    ['simple-browser', { url: 'https://example.com' }, 'network-read'],
+    ['exa-search', {}, 'network-read'],
+    ['discover-resources', {}, 'network-read'],
+    ['http-request', { url: 'https://x', body: '{}' }, 'network'],
+  ] as const)('%s %j is %s', (id, args, category) => {
+    expect(classifyToolInvocation(id, { ...args }).category).toBe(category);
+  });
+
+  it.each(['test', 'build', 'lint', 'compile', 'deploy', 'publish:release'])(
+    'npm-scripts run %s grades exactly as terminal-run npm run %s',
+    script => {
+      const viaSkill = classifyToolInvocation('npm-scripts', { action: 'run', script });
+      const viaCommand = classifyToolInvocation('terminal-run', { command: 'npm', args: ['run', script] });
+      expect({ category: viaSkill.category, risk: viaSkill.risk }).toEqual({ category: viaCommand.category, risk: viaCommand.risk });
+    },
+  );
+
+  it('an unrecognised npm-scripts action is the run, as the skill treats it', () => {
+    expect(classifyToolInvocation('npm-scripts', { action: 'execute', script: 'deploy' }).category).toBe('terminal-write');
+  });
+
+  it('keeps model-chosen text in a summary to one bounded line', () => {
+    const summary = classifyToolInvocation('web-fetch', { url: `https://example.com/\n${'a'.repeat(400)}` }).summary;
+    expect(summary).not.toContain('\n');
+    expect(summary.length).toBeLessThan(140);
+  });
+
+  it('leaves a name it does not ship to the fallback', () => {
+    expect(classifyBuiltinToolInvocation('mcp:github:delete_repo', {})).toBeUndefined();
+    expect(classifyToolInvocation('mcp:github:delete_repo', {})).toMatchObject({ category: 'network', risk: 'high' });
   });
 });

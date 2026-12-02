@@ -39,12 +39,19 @@ files from git (or `unverified` with the reason), changes the agent did not repo
 rollback point, the checkpoint id and the agent's last plan. Delegated turns in one working tree are
 serialised, and a subtask an agent has acted on is never retried automatically.
 
-**Ask / Auto / Bypass** are session approval modes, selected from Workflow, chat, the status bar or
-**AtlasMind: Set Approval Mode**. Ask uses the configured policy; Auto reviews eligible requests in
-a separate tool-free model call; Bypass retains the eligible grant previously called Autopilot.
-Uncertain reviews ask, model usage is recorded, and explicit-only cards, provenance escalation,
-terminal-write denials, sandbox requirements and dry run remain enforced. Ask revokes grants and
-restart resets the mode. Workflow rules are in [the canonical specification](guided-github-workflow.md#session-approval-modes).
+**Ask / Accept edits / Auto / Bypass** are session approval levels, selected from Workflow, chat, the
+status bar or **AtlasMind: Set Approval Mode**, and declared once as `SESSION_APPROVAL_LEVELS` in
+`approvalModes.ts`. They are a ladder, and a property test holds it: each level lets through
+everything the one before it does. Ask uses the configured policy. Accept edits adds
+`ACCEPT_EDITS_CATEGORIES` (`read`, `git-read`, `workspace-write`, `terminal-read`), except deletions
+(`file-delete`, `memory-delete`, `git-worktree`) and any workspace write whose tool is not named.
+Auto adds a separate tool-free reviewer for commits, package scripts and formatter runs. Bypass
+retains the grant previously called Autopilot. `sessionModeWaives` is the one decision, called from
+`ToolApprovalManager.shouldBypass` after the ceiling check. What no level waives is declared as
+`OUT_OF_SCOPE_RULES`: workspace containment, the ceiling, fresh approvals after untrusted content,
+switched-off capabilities and explicit-only actions. Uncertain reviews ask and model usage is
+recorded. Ask revokes grants, and a session starts at `approvals.startupMode` (user value only, Ask in
+an untrusted workspace). Workflow rules are in [the canonical specification](guided-github-workflow.md#session-approval-modes).
 
 ## Agents
 
@@ -521,7 +528,11 @@ type SkillHandler = (
 
 AtlasMind now also computes lightweight natural-language routing hints for MCP-backed skills. That means a third-party tool such as `git_commit` can advertise cues like “commit”, “git commit”, or “save changes” to the orchestrator instead of relying only on the raw tool identifier. When multiple tools look similarly plausible for a prompt, Atlas nudges the model to ask a short clarification question rather than guessing.
 
-Risky built-in skills are also filtered by a tool-approval policy before execution. AtlasMind classifies each invocation as readonly, workspace-write, terminal-read, terminal-write, git-read, or git-write, then consults the configured approval mode before allowing the tool to run.
+Risky built-in skills are also filtered by a tool-approval policy before execution. AtlasMind classifies each invocation as readonly, workspace-write, terminal-read, terminal-write, git-read, git-write, network-read or network, then consults the configured approval mode before allowing the tool to run.
+
+**Every built-in skill is classified by name** in `classifyBuiltinToolInvocation`, which returns `undefined` for a name AtlasMind does not ship; only then does the name-based fallback run. The split exists because twenty-two built-ins were not named and reached the fallback, whose answer for a name with no read verb is `network`/`high`, the ceiling. Local reads (`diagnostics`, `framework-detect`, `log-file-tail`, …) therefore asked under Autopilot as though they were unidentified external writes. `tests/core/toolPolicy.test.ts` walks every registered built-in through it and fails on `undefined`. It also checks that the dry run's `local-read` rows grade as reads here, and that a dedicated skill grades exactly as the raw command it replaces (`npm-scripts run X` ≡ `terminal-run npm run X`). Reads that leave the machine (`web-fetch`, `exa-search`, `discover-resources`, `simple-browser`, `http-request` with GET/HEAD/OPTIONS) are `network-read`. An `http-request` with any other method stays at the ceiling. Starting or evaluating in a debug session runs code and is `terminal-write`.
+
+Each ordinary card offers **Allow all … for this task** (`allow-category`), which calls `ToolApprovalManager.bypassCategory` for the card's task and category and settles the matching cards already waiting. It is not offered on a ceiling card, it is refused on a card whose `allowedDecisions` do not list it, and it is cleared with the task.
 
 Two ceilings sit outside that mode, and the order matters. `atlasmind.allowTerminalWrite` (default off) refuses `terminal-write` and is evaluated **before** any bypass, so Autopilot cannot convert it into a permission. `NEVER_BYPASSABLE_TOOLS` (`toolPolicy.ts`) is the second: `ToolApprovalManager.shouldBypass` consults it first and returns `false` regardless of Autopilot, whole-task bypass or a per-category bypass. It holds exactly one pair — `network` at `high` risk — which covers a `git-push` that is not provably ordinary (protected, `staging` or `development` branch, a tag, force, an unnamed branch, or a remote given as a URL; `classifyGitPushInvocation` grades a named working branch `network`/`medium`, which Autopilot may waive, and `terminal-run` refuses `git push` so the raw command cannot bypass that grading), deleting a remote branch, and any external tool the classifier could not identify, since an unrecognised name grades `network`/`high` on the name alone. Before this existed, `shouldBypass` returned `true` for every category once Autopilot was on, and Autopilot is offered as an answer to any approval dialog, so one click on a low-risk tool bought all three unattended for the session. The ceiling is deliberately narrow rather than covering every `high`: prompting on ordinary file writes is the friction that gets a gate switched off wholesale, which protects nothing. `toolBypassCeiling()` returns the reason rather than a boolean, so a dialog reappearing after Autopilot was enabled can explain itself.
 

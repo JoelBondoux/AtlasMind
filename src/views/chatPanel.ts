@@ -19,6 +19,7 @@ import type {
   PendingToolApprovalRequest,
   ProjectRunRecord,
   ProjectRunReviewDecision,
+  SessionApprovalMode,
   TaskImageAttachment,
   ToolApprovalDecision,
   TurnProvenance,
@@ -356,7 +357,7 @@ interface ChatPanelState {
   recoveryNotice?: ChatPanelRecoveryNotice;
   selectedRun?: ChatPanelRunSummary;
   autopilotEnabled?: boolean;
-  approvalMode?: 'ask' | 'auto' | 'bypass';
+  approvalMode?: SessionApprovalMode;
   /** Name of the active workspace folder, announced in the sidebar brand header. */
   projectName?: string;
 }
@@ -3557,7 +3558,7 @@ export class ChatPanel {
       args: [...directive.spec.approvalArgsPrefix, directive.commandLine],
     });
 
-    if (this.atlas.toolApprovalManager?.shouldBypass(taskId, policy)) {
+    if (this.atlas.toolApprovalManager?.shouldBypass(taskId, policy, 'terminal-run')) {
       return;
     }
 
@@ -3576,6 +3577,8 @@ export class ChatPanel {
 
     switch (decision) {
       case 'allow-once':
+        return;
+      case 'allow-category':
         return;
       case 'bypass-task':
         return;
@@ -5720,6 +5723,8 @@ function describeApprovalDecision(decision: ToolApprovalDecision): string {
   switch (decision) {
     case 'allow-once':
       return 'Allowed this tool call once.';
+    case 'allow-category':
+      return 'Allowed this kind of action for the rest of this task.';
     case 'bypass-task':
       return 'Bypassing approvals for the rest of this task.';
     case 'autopilot':

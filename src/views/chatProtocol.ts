@@ -169,6 +169,7 @@ export function isAssistantVoteMessage(value: unknown): value is 'up' | 'down' |
 
 export function isToolApprovalDecision(value: unknown): value is ToolApprovalDecision {
   return value === 'allow-once'
+    || value === 'allow-category'
     || value === 'bypass-task'
     || value === 'autopilot'
     || value === 'acknowledge-source'

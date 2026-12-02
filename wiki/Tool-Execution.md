@@ -26,23 +26,55 @@ the file is captured while it is still as it was. An edit that names no file, or
 folder the turn was given, is refused, and so is one whose snapshot cannot be taken. Changes a command
 made are found by comparing the working tree before and after, and listed as having no rollback point.
 
-## Session approval modes
+## Approval levels
 
-Select a mode in Workflow, chat, the status bar or **AtlasMind: Set Approval Mode**. The selector
-confirms Auto/Bypass activation. Grants last for the extension session, across its chat tasks.
+Choose a level in Workflow, chat, the status bar or **AtlasMind: Set Approval Mode**. The levels form a
+**ladder**, like Claude Code's permission modes: each one lets through everything the level before it
+does, and more. Choosing anything other than Ask asks you to confirm, and lists what the level lets
+through and what it still asks about. A level lasts for the extension session, across its chat tasks.
 
-- **Ask** uses the configured policy and revokes session/task/category bypass grants.
-- **Auto — approve for me** uses a separate, tool-free reviewer against task intent and exact arguments.
-  Uncertainty, withheld evidence, failure or a 20-second timeout asks. Calls use synthesis routing,
-  normal privacy and daily-budget checks; usage is recorded as `approval-reviewer`. Existing ordinary
-  approval cards can be reviewed when Auto is selected.
-  Automatic commit reviews require exact paths; broad staging still asks.
-- **Bypass** grants eligible tools permission without review or another prompt. The legacy Autopilot
-  command and approval-card option grant this same mode.
+| Level | Lets through without asking | Still asks |
+|---|---|---|
+| **Ask** | Whatever `atlasmind.toolApprovalMode` lets through (by default, reads) | Everything else. Each card offers **Allow all … for this task** |
+| **Accept edits** | Also reads, changes to files and memory inside the workspace, and checks: tests, lint, build, typecheck | Deleting files, commits and other git changes, other commands, anything that leaves the machine |
+| **Auto** | Also commits and package scripts that a separate, tool-free reviewer approves against the task | Whatever the reviewer is unsure about, other commands, anything that leaves the machine |
+| **Bypass** | Everything, unless the agent reaches outside its task | Only the cases in [What no level waives](#what-no-level-waives) |
 
-Restart returns to Ask. Explicit-only cards, fresh approvals after untrusted content, disabled
-capabilities, sandbox requirements and dry run remain. ACP agents retain their separate delegation
-switch. Workflow behavior is defined in [the canonical specification](../docs/guided-github-workflow.md#session-approval-modes).
+- **Accept edits.** File writes, edits and patches are checkpointed before they run, so **Roll Back**
+  can undo them. Deletions are not checkpointed, so they still ask. The checks this level lets
+  through run the repository's own scripts, and this level also lets the agent edit those scripts.
+- **Auto.** The reviewer checks the task's intent and the exact arguments. If it is unsure, if
+  evidence is withheld, if the call fails or if it takes more than 20 seconds, you are asked instead.
+  The reviewer uses synthesis routing with the normal privacy and daily-budget checks, and its usage
+  is recorded as `approval-reviewer`. A commit is reviewed only when it names exact paths; broad
+  staging still asks.
+- **Bypass.** Tools proceed with no review and no prompt. The legacy Autopilot command and the
+  approval card's Autopilot option select this same level.
+
+Each session starts at `atlasmind.approvals.startupMode`, which is `ask` unless you set it. Only your
+user settings are read, so a repository's settings file cannot start you in Bypass, and an untrusted
+workspace always starts at Ask. Switching to a level also answers the ordinary cards already on screen
+that the level covers. Choosing Ask revokes every session, task and category grant. ACP agents keep
+their separate delegation switch. Workflow behaviour is defined in
+[the canonical specification](../docs/guided-github-workflow.md#session-approval-modes).
+
+### What no level waives
+
+This is what "the agent reaching outside its task" means here. It is declared once, as
+`OUT_OF_SCOPE_RULES` in `src/core/approvalModes.ts`:
+
+- **A path outside the workspace is refused**, for both files and the folder a command runs in. This
+  is checked by the skill context itself, so no level can reach it.
+- **An irreversible change on another machine always asks.** That covers a push to a protected
+  branch, a tag push, a force push, a push whose branch isn't named, deleting a remote branch, an HTTP
+  request that can change the other end, and any external tool AtlasMind can't identify.
+- **An action after the task read untrusted content needs a fresh approval.** This applies to a change
+  or an outward call once the task has read a fetched page, an MCP answer or issue text, because the
+  instruction may have come from that content rather than from you.
+- **A capability that is switched off stays off.** That includes write-capable commands without
+  `atlasmind.allowTerminalWrite`, dry run, and the sandbox under `require`.
+- **Explicit-only actions always ask.** Closing reports, approving or merging pull requests,
+  publishing, and Workflow stages below `auto` always need you.
 
 **Nothing risky happens without you knowing.**
 
@@ -55,7 +87,8 @@ The short version: **reading is free, writing asks, and a handful of things are 
 
 ## How much it asks
 
-One setting, `atlasmind.toolApprovalMode`, controls the whole thing:
+At the **Ask** level, one setting, `atlasmind.toolApprovalMode`, decides what asks. The levels above
+Ask (see [Approval levels](#approval-levels)) let more through on top of it:
 
 | Mode | What gets approved automatically |
 |------|-----------|
@@ -71,17 +104,25 @@ AtlasMind work for a while.
 it changes nothing, and it sends whatever it was asked for to a third party. Until v0.405.0
 `ask-on-write` let that through on the first half of that sentence alone. It now asks.
 
-If that becomes a wall of dialogs during a long task, use **Bypass approvals** on the first prompt —
-it covers the rest of that task. A narrower per-category grant exists in the approval manager but is
-not yet offered in the dialog; this page previously described it as though it were, which was wrong.
+If that becomes a wall of dialogs during a long task, answer the first card with **Allow all … for
+this task**. It covers that kind of action, such as file changes or remote reads, for the rest of the
+task. **Bypass approvals** covers everything in the task. Both stop at the cards that always ask.
+
+**Every built-in tool is classified by name.** Until v0.517.0, twenty-two of AtlasMind's own tools fell
+through to the rule for unknown tools, which grades a name with no read verb as an unidentified
+external write. That is the one category nothing may waive. `diagnostics`, `framework-detect`,
+`log-file-tail` and `npm-scripts` therefore asked even under Bypass. A test now fails if a built-in
+reaches that rule.
 
 ### What an approval looks like
 
 When something needs you, AtlasMind brings the chat surface forward and shows a card with the tool, its
-parameters, its risk category and a plain summary of the impact. You get four choices:
+parameters, its risk category and a plain summary of the impact. You get five choices:
 
 - **Allow once** — just this call
-- **Bypass approvals** — for the rest of this task
+- **Allow all … for this task** — this kind of action (file changes, checks, remote reads…) for the rest
+  of this task. Not offered on a card that always asks
+- **Bypass approvals** — everything for the rest of this task
 - **Autopilot** — for the rest of this session
 - **Deny** — reject it, without leaving the conversation
 
