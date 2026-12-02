@@ -4,7 +4,7 @@
 
 <h1 align="center">AtlasMind</h1>
 
-<p align="center"><sub> · <strong>Current source version: 0.528.1</strong> · </sub></p>
+<p align="center"><sub> · <strong>Current source version: 0.528.2</strong> · </sub></p>
 
 
 <p align="center">
@@ -178,6 +178,10 @@ important limits on overrides and compliance claims.
 
 ---
 
+## What's new in 0.528.2
+
+Consolidated reviewed dependency updates from Dependabot: `@agentclientprotocol/sdk` 2.12.0, `ws` 8.23.1, and updated ESLint, Vitest 5.1.2, vsce, fast-check, jsdom, and Node types.
+
 ## What's new in 0.528.1
 
 Ownership evidence for the Project Score and Director seeding now recognizes `CODEOWNERS` in the repository root and `docs/` folder as well as `.github/`, following GitHub's precedence order.
@@ -189,14 +193,6 @@ runner waits for, and holds, a machine-wide lock other projects' gates and self-
 (`media/bin/atlasmind-ci-gate.mjs`). The runner never updates itself, now pins runner 2.338.2
 (covering both x64 and arm64 engines) and warns when the pin falls behind, and a TLS-inspection root
 can be trusted with two settings instead of a hand-built image.
-
-## What's new in 0.527.1
-
-**No model, no pretend answer.** When every model is switched off, a chat turn used to be answered by the
-built-in echo placeholder, which repeated AtlasMind's own instructions back as if a model had written them.
-It now sends nothing and tells you which providers are switched off, which have every model switched off,
-and which aren't set up, so the fix is one click away in the Models view. The provider summary also says
-**Not routable** for a provider whose models are all off, instead of "some child models are disabled".
 
 Only the three newest releases are summarised here. The last Marketplace publication, **v0.516.7**, is
 the build the Marketplace serves; every release, older ones included, is written up in full in

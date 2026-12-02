@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.528.2] - 2026-12-01
+
+### Fixed
+
+- Consolidated reviewed Dependabot updates (PRs #300, #301, and #304, superseding #297):
+  `@agentclientprotocol/sdk` `^2.12.0`, `ws` `^8.23.1`, `@types/node` `^26.6.11`,
+  `@typescript-eslint/eslint-plugin` `^8.74.0`, `@vitest/coverage-v8` `^5.1.2`, `vitest` `^5.1.2`,
+  `@vscode/vsce` `^4.1.1`, `eslint` `^10.16.0`, `fast-check` `^4.11.0`, and `jsdom` `^31.0.1`, plus
+  a `cross-spawn` `^7.1.2` override patching `GHSA-ghv9-86vm-4v8m` (zero high/critical production audit findings).
+  Updated `tests/output-schema-drift.test.ts` to pin Vitest `^5.1`.
+
 ## [0.528.1] - 2026-12-01
 
 ### Fixed

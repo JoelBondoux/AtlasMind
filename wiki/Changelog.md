@@ -19,6 +19,10 @@ Older entries below describe the software as it was at the time and are delibera
 
 ---
 
+## v0.528.2 -- Reviewed dependency updates
+
+Consolidated Dependabot updates for `@agentclientprotocol/sdk` (2.12.0), `ws` (8.23.1), and developer tooling (Node types, typescript-eslint, ESLint 10.16.0, Vitest 5.1.2, vsce 4.1.1, fast-check 4.11.0, jsdom 31.0.1).
+
 ## v0.528.1 -- CODEOWNERS recognized in all supported locations
 
 Ownership evidence for the Project Score, branch review routing, and Director seeding now checks `.github/CODEOWNERS`, `CODEOWNERS`, and `docs/CODEOWNERS` in GitHub precedence order.

@@ -2,6 +2,12 @@
 
 ## Dependency review
 
+Source v0.528.2 consolidates dependency PRs #300, #301 and #304: ACP SDK 2.12.0 (still stable ACP
+v1 through the app API, covered by the real-transport agent tests), ws 8.23.1, and the developer
+tooling (Node types 26.6.11, typescript-eslint plugin 8.74.0, ESLint 10.16.0, Vitest and coverage
+5.1.2, vsce 4.1.1, fast-check 4.11.0, jsdom 31.0.1), plus a `cross-spawn` `^7.1.2` security override (`GHSA-ghv9-86vm-4v8m`). The 2026-12-01 production npm audit at high
+reports zero findings. Evidence: `package-lock.json`, `docs/dependency-pr-review-2026-12-01.md`.
+
 The follow-up v0.516.7 records exact exceptions for 22 historical secret-scan false positives,
 reviewed against their original source and public form provenance. No additional file or
 credential pattern is excluded; new credentials remain detectable. Evidence: `.gitleaksignore`.

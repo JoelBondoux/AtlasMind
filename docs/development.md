@@ -1,5 +1,12 @@
 ## Reviewed dependency updates
 
+Source v0.528.2 consolidates PRs #300, #301 and #304 (superseding #297). Runtime locks are ACP SDK
+2.12.0 (stable protocol v1 through the app API, exercised by the real-transport ACP agent tests)
+and ws 8.23.1 with ws types 8.18.2. Tooling uses Node types 26.6.11, typescript-eslint plugin 8.74.0,
+ESLint 10.16.0, Vitest and its v8 coverage plugin both at 5.1.2, vsce 4.1.1, fast-check 4.11.0 and
+jsdom 31.0.1, plus a `cross-spawn` `^7.1.2` security override (`GHSA-ghv9-86vm-4v8m`). The production `npm audit --omit=dev --audit-level=high` reports zero findings. See
+[the review note](dependency-pr-review-2026-12-01.md).
+
 Follow-up v0.516.7 accepts the newly opened PR #276 for ESLint 10.14.0. Its lockfile
 changes only ESLint's package; the installed shared dependencies were already compatible.
 Historical secret-scan finding exceptions are documented in [Security](../wiki/Security.md).
