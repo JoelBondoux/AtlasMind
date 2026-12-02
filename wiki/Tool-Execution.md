@@ -182,6 +182,14 @@ approve that exact version. See [[Skills]] for what the scan looks for.
 When a server disconnects its skills are *suspended*, not disabled as though you had switched them off,
 and they come back on when it reconnects. A skill you disabled yourself stays disabled.
 
+### Allowing a tool in chat is not approving its calls
+
+A connected MCP server's tools reach chat only after you allow the server (see [[Skills]]). That is a
+decision about which tools chat can *see*, made by you from a chip, the **Manage Chat Tool Access**
+command or the MCP panel — never inferred, and never made by a model. It changes nothing about how a
+call is treated: the turn's capability envelope, the approval mode, the Autopilot ceiling, MCP tool pins
+and the fresh-approval rule after untrusted content all apply to a granted tool exactly as before.
+
 ### After it reads someone else's text, it asks again
 
 Prompt injection has no parsing fix: a fetched page, an issue body or an MCP answer can contain text

@@ -19,6 +19,14 @@ Older entries below describe the software as it was at the time and are delibera
 
 ---
 
+## v0.526.0 -- Chips to let chat use an installed tool
+
+A connected MCP server used to read "connected" while no chat agent could call it. Now, when a
+request could use one (or a custom or switched-off skill), the reply offers *This chat*, *This
+project* and *All projects* chips, `find-tool` names it instead of searching the internet, and the
+MCP tree and panel show each server's chat access. Grants live in VS Code state, never in settings,
+and every call still goes through approval.
+
 ## v0.525.1 -- Windows roadmap sync line-ending fix
 
 Roadmap synchronization now ignores CRLF vs LF line-ending differences when checking `sync-state.json` for changes.
@@ -27,6 +35,8 @@ Roadmap synchronization now ignores CRLF vs LF line-ending differences when chec
 
 Review and reconcile Markdown roadmap edits and linked GitHub issue completion in either direction.
 Dashboard startup no longer proposes archived checklist rows as backlog items.
+
+---
 
 ## v0.524.0 -- Plainer words, one local CI output channel
 

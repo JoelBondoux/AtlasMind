@@ -290,6 +290,21 @@ databases, cloud consoles, issue trackers, design tools. Their tools appear as s
 
 Prefer full control? The **Advanced** tab keeps the raw transport, command, args and env form.
 
+### Letting chat use it
+
+A connected MCP server is **not** automatically usable in chat. Built-in agents admit built-in
+skills only, so a server's tools reach chat after you allow the server — for **this chat**, **this
+project** or **all projects**. When a request could use one (or a custom skill, or one you switched off),
+the reply offers those three as chips, and the native `@atlas` chat offers an **Enable … for chat…**
+button. You can also use **AtlasMind: Manage Chat Tool Access**, the inline action in the MCP Servers
+tree, or the *Chat access* row on each server card in the MCP panel. The tree shows `chat: off`,
+`chat: this project` and so on beside the tool count.
+
+Allowing a server only lets chat *see* its tools. Every call still goes through approval, MCP tool pins
+and the taint gate, a tool you switched off stays off, and the grant is kept in VS Code's own state on
+this machine — never in settings or the repository. `atlasmind.toolGrants.suggestInChat` hides the chips
+without removing grants you already made.
+
 ### Once connected
 
 - Enable or disable individual MCP tools in the Skills tree
@@ -440,7 +455,11 @@ Four rules, in `src/core/toolDiscovery.ts`:
 
 - **Discovery grants nothing.** It searches the agent's *eligible* pool, never the registry, so a skill
   the agent may not use is not nameable — otherwise the model plans around one it can never call. Every
-  authorization gate still applies at invocation.
+  authorization gate still applies at invocation. Tools you granted to the chat are part of that pool.
+- **Installed but not enabled is named, not hidden.** When a connected server or skill matches but chat
+  may not use it yet, `find-tool` says so ("Also installed but not enabled for chat") and, on a full
+  local miss, tells the model not to report the capability as missing and **skips the internet
+  search** — an installed tool beats a download. The reply's enable chips are how you turn it on.
 - **Already-sent tools are excluded**, or the model rediscovers what it holds and searches again.
 - **A miss is final for the installed pool and says so**, rather than reading like an error and inviting a
   reworded retry against an unchanged pool. What happens next is the fall-through below.

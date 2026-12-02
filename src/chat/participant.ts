@@ -4789,6 +4789,10 @@ async function runChatTask(
         ...(imageAttachments.length > 0 ? { imageAttachments } : {}),
         ...(operatorAdaptation?.contextPatch ?? {}),
         ...(options.workflowExecutionPolicy ? { __workflowChatPolicy: options.workflowExecutionPolicy } : {}),
+        // Which conversation a "this chat" tool grant belongs to. Its own key,
+        // read only by the grant lookup, so it changes nothing else a session
+        // id would (cost attribution reads `chatSessionId`).
+        ...(sessionId ? { __toolGrantSessionId: sessionId } : {}),
         __provenanceCell: provenanceCell,
       },
       constraints: {
@@ -4887,6 +4891,21 @@ async function runChatTask(
         title: `Review & install: ${resource.displayName}`,
         arguments: [resource.identifier],
         tooltip: `${resource.displayName} (${shortDiscoverType(resource.type)}) via ${resource.sourceName}. You confirm before anything is added.`,
+      });
+    }
+  }
+
+  // Installed tools this agent may not use. One button each; the command asks
+  // which scope, and confirms anything wider than this conversation.
+  if (options.native && assistantMeta.toolGrantSuggestions?.length) {
+    for (const suggestion of assistantMeta.toolGrantSuggestions) {
+      stream.button({
+        command: 'atlasmind.manageChatToolAccess',
+        title: `Enable ${suggestion.label} for chat…`,
+        arguments: [suggestion.key, { ...(sessionId ? { sessionId } : {}), label: suggestion.label }],
+        tooltip: suggestion.kind === 'mcp-server'
+          ? `${suggestion.label} is connected, but no chat agent may use its ${suggestion.toolCount} tool(s). Choose this chat, this project, or all projects. Every call still asks for approval as usual.`
+          : `${suggestion.label} is installed but not available to this agent. Choose this chat, this project, or all projects.`,
       });
     }
   }
@@ -5526,7 +5545,7 @@ export function buildQuickReplyPayload(responseText: string | undefined): Webvie
 
 export function buildAssistantResponseMetadata(
   prompt: string,
-  result: Pick<TaskResult, 'agentId' | 'modelUsed' | 'costUsd' | 'inputTokens' | 'outputTokens' | 'modelAttempts' | 'artifacts' | 'autoDisabledProvider' | 'contextCompressionSavingsUsd' | 'iterationLimitHit' | 'suggestedIterationLimit' | 'suggestedToolCallsPerTurnLimit'> & Partial<Pick<TaskResult, 'discoveredResources' | 'reasoning'>>,
+  result: Pick<TaskResult, 'agentId' | 'modelUsed' | 'costUsd' | 'inputTokens' | 'outputTokens' | 'modelAttempts' | 'artifacts' | 'autoDisabledProvider' | 'contextCompressionSavingsUsd' | 'iterationLimitHit' | 'suggestedIterationLimit' | 'suggestedToolCallsPerTurnLimit'> & Partial<Pick<TaskResult, 'discoveredResources' | 'reasoning' | 'toolGrantSuggestions'>>,
   options?: { hasSessionContext?: boolean; imageAttachments?: TaskImageAttachment[]; routingContext?: Record<string, unknown>; policies?: SessionPolicySnapshot[]; responseText?: string },
 ): SessionTranscriptMetadata {
   const toolCallCount = result.artifacts?.toolCallCount ?? 0;
@@ -5708,6 +5727,19 @@ export function buildAssistantResponseMetadata(
           type: resource.type,
           sourceName: resource.sourceName,
           ...(typeof resource.score === 'number' ? { score: resource.score } : {}),
+        })),
+      }
+      : {}),
+    ...(result.toolGrantSuggestions?.length
+      ? {
+        toolGrantSuggestions: result.toolGrantSuggestions.slice(0, 3).map(suggestion => ({
+          key: suggestion.key,
+          kind: suggestion.kind,
+          label: suggestion.label,
+          reason: suggestion.reason,
+          toolCount: suggestion.toolCount,
+          matchedTools: [...suggestion.matchedTools],
+          ...(suggestion.switchedOff ? { switchedOff: true } : {}),
         })),
       }
       : {}),

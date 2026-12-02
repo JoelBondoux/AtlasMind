@@ -599,6 +599,24 @@ to, an MCP server you enabled, a lens endpoint you declared, a page a tool was a
 
 ---
 
+## Which tools chat may use
+
+A connected MCP server's tools are not offered to chat until you allow the server. The grant is a
+boundary you control: it is made only by you (a chip under a reply, **AtlasMind: Manage Chat Tool
+Access**, or the MCP panel), and a webview or command argument only *names* it — AtlasMind re-resolves
+the name against the servers and skills actually installed and accepts only a key the reply offered.
+
+- **Never in settings.** Grants live in VS Code workspace or global state, or in memory for one chat, so a
+  repository's `.vscode/settings.json` cannot grant itself a tool.
+- **Wider scopes are confirmed.** *This chat* applies at once; *This project* and *All projects* show a
+  modal naming the tools and saying that approval still applies.
+- **Admission only.** A grant adds a tool to what chat may *see*. Approval, the capability envelope,
+  persona ceilings, MCP tool pins (a changed tool is held again) and the untrusted-content gate still
+  apply to every call, and a tool you switched off or a disconnected server is never admitted by a
+  server grant.
+- **Suggestions are not a model's call.** The chips come from a published term table; a model cannot
+  grant, and a delegate agent never gains more than the intersection of the two agents' tools.
+
 ## Custom skills
 
 Anything you write or import is scanned before it can be enabled. `eval`, `new Function`,

@@ -6,6 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.526.0] - 2026-12-01
+
+### Added
+
+- **Chat tool grants.** Every built-in agent admits enabled built-in skills only, so a connected
+  MCP server read "connected • 14 tools" in the sidebar while no chat agent could call any of its
+  tools — `find-tool` could not name them, and a turn asked about the Git MCP server searched
+  Resource Discovery and reported that none existed. A grant (`src/core/toolGrants.ts`) admits an
+  MCP server's registered tools, a custom skill, or a skill you switched off, for **this chat**
+  (in memory, ends with the window), **this project** (VS Code workspace state) or **all projects**
+  (global state). Grants are never stored in settings, so a repository cannot grant itself a tool.
+  A grant admits only: the turn's capability envelope, persona ceilings, tool policy, approval, MCP
+  pins and the provenance gate all still apply, and a server grant never re-admits a tool you
+  switched off.
+- **Chips under a reply.** When a request could use an installed tool chat may not use yet, the
+  reply offers it with three chips — *This chat*, *This project*, *All projects*. A chip is offered
+  only for a tool granting would make callable on that turn; a server you name is always offered,
+  while a match a built-in already covers ("commit" against the Git server's `git_commit`) is not.
+  *This chat* grants at once; the wider scopes confirm in a modal that names the tools. Native
+  `@atlas` chat shows one **Enable … for chat…** button per suggestion. Off with
+  `atlasmind.toolGrants.suggestInChat`; grants already made keep working.
+- **AtlasMind: Manage Chat Tool Access** (`atlasmind.manageChatToolAccess`), from the palette or the
+  MCP Servers tree's inline action: grant or remove a server's chat access at any scope.
+
+### Changed
+
+- `find-tool` names an installed-but-inactive tool that matches the model's search, on every
+  search, and on a miss returns that instead of searching Resource Discovery — installed beats the
+  internet. The model is told the tool exists and must not be reported missing.
+- The MCP Servers tree shows each server's chat access (`connected • 14 tools • chat: off`), with
+  an explanation in the tooltip; the MCP Servers panel adds a **Chat access** row to every server
+  card with *Allow in this project*, *Allow in all projects* and *Turn off*, an *available to chat*
+  badge, and hero text that no longer implies connected tools are usable in chat.
+- An agent handoff resolves the delegate's pool under the caller's grants; the intersection rule is
+  unchanged, so a grant reaches no further through a handoff than the caller itself could.
+
 ## [0.525.1] - 2026-12-01
 
 ### Fixed

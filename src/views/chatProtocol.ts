@@ -38,6 +38,12 @@ export type ChatPanelMessage =
   | { type: 'ready' }
   | { type: 'submitPrompt'; payload: { prompt: string; mode: ComposerSendMode } }
   | { type: 'installDiscoveredResource'; payload: { identifier: string } }
+  /**
+   * A chip under a reply: grant an installed tool to chat at one scope. The
+   * host applies only a key it finds on that reply's own suggestions, and
+   * re-resolves it against the live registries before granting anything.
+   */
+  | { type: 'grantToolAccess'; payload: { entryId: string; key: string; scope: 'session' | 'project' | 'global' } }
   | { type: 'resolveLoopDecision'; payload: { id: string; choice: string } }
   | { type: 'resolveProjectRunProposal'; payload: { entryId: string; decision: 'start' | 'save' | 'cancel' } }
   | { type: 'stopPrompt' }
@@ -242,6 +248,18 @@ export function isChatPanelMessage(value: unknown): value is ChatPanelMessage {
       ? (message.payload as { identifier?: unknown }).identifier
       : undefined;
     return typeof identifier === 'string' && identifier.length > 0 && identifier.length <= 512;
+  }
+
+  if (message.type === 'grantToolAccess') {
+    // Names only, each bounded: which reply, which offered key, which scope.
+    // Whether that key was offered on that reply is the host's check.
+    if (typeof message.payload !== 'object' || message.payload === null) {
+      return false;
+    }
+    const payload = message.payload as { entryId?: unknown; key?: unknown; scope?: unknown };
+    return typeof payload.entryId === 'string' && payload.entryId.length > 0 && payload.entryId.length <= 200
+      && typeof payload.key === 'string' && payload.key.length > 0 && payload.key.length <= 220
+      && (payload.scope === 'session' || payload.scope === 'project' || payload.scope === 'global');
   }
 
   if (message.type === 'submitPrompt') {
