@@ -2,7 +2,7 @@
   "name": "atlasmind",
   "displayName": "AtlasMind",
   "description": "AI project management for VS Code: roadmap, risk, tech debt, compliance, testing and release tracked from your own repository — with a multi-agent AI team, or the AI coding tool you already use.",
-  "version": "0.516.8",
+  "version": "0.517.0",
   "publisher": "JoelBondoux",
   "preview": false,
   "license": "SEE LICENSE IN OSMFEULA.txt",
@@ -2201,7 +2201,26 @@
             "allow-safe-readonly"
           ],
           "description": "How AtlasMind requests approval before running tools with side effects or external execution. Each mode is described by what it does NOT prompt for. The last two are different axes, not a stricter and a looser setting: ask-on-external gates anything leaving the editor but allows local file writes, while allow-safe-readonly does the opposite.",
-          "markdownDescription": "How AtlasMind requests approval before running tools with side effects or external execution. This is the main safety dial for automation.\n\n**Each mode is described by what it lets through without asking** — that is the part you need to know, and naming only the additions is how a mode came to be chosen for the wrong reason.\n\n- `always-ask`: nothing. Every tool action prompts.\n- `ask-on-write`: reads — local reads, git reads, and remote reads that change nothing.\n- `ask-on-external`: everything local, **including file writes, deletes and commits**. It prompts for anything that leaves the editor: terminal, network, audio.\n- `allow-safe-readonly`: local reads, git reads and terminal reads. Writes and external calls prompt.\n\n**The last two are different axes, not a stricter and a looser setting.** `ask-on-external` asks *did this leave the machine?*; `allow-safe-readonly` asks *did this change something?* Neither gates a superset of the other, so moving between them tightens one thing and loosens another.\n\nExamples:\n- Highly regulated repo: `always-ask`\n- Normal coding workflow: `ask-on-write`\n- Trusted local automation where the risk you care about is reaching outside: `ask-on-external`\n- Read-only investigation or audits: `allow-safe-readonly`"
+          "markdownDescription": "How AtlasMind requests approval before running tools with side effects or external execution. This is the main safety dial for automation.\n\n**Each mode is described by what it lets through without asking** — that is the part you need to know, and naming only the additions is how a mode came to be chosen for the wrong reason.\n\n- `always-ask`: nothing. Every tool action prompts.\n- `ask-on-write`: reads — local reads, git reads, and remote reads that change nothing.\n- `ask-on-external`: everything local, **including file writes, deletes and commits**. It prompts for anything that leaves the editor: terminal, network, audio.\n- `allow-safe-readonly`: local reads, git reads and terminal reads. Writes and external calls prompt.\n\n**The last two are different axes, not a stricter and a looser setting.** `ask-on-external` asks *did this leave the machine?*; `allow-safe-readonly` asks *did this change something?* Neither gates a superset of the other, so moving between them tightens one thing and loosens another.\n\nExamples:\n- Highly regulated repo: `always-ask`\n- Normal coding workflow: `ask-on-write`\n- Trusted local automation where the risk you care about is reaching outside: `ask-on-external`\n- Read-only investigation or audits: `allow-safe-readonly`\n\nThis is the policy the **Ask** approval level uses. The other levels — Accept edits, Auto and Bypass — let more through on top of it; see `atlasmind.approvals.startupMode`."
+        },
+        "atlasmind.approvals.startupMode": {
+          "type": "string",
+          "default": "ask",
+          "scope": "application",
+          "enum": [
+            "ask",
+            "accept-edits",
+            "auto",
+            "bypass"
+          ],
+          "enumDescriptions": [
+            "Ask before anything atlasmind.toolApprovalMode does not let through. Each card offers 'Allow all … for this task'.",
+            "Also let through changes to files and memory inside the workspace (deleting still asks) and checks: tests, lint, build, typecheck.",
+            "Also let a separate model call review commits and package scripts against the task. It may cost tokens; when unsure it asks you.",
+            "Let everything through unless the agent reaches outside its task: an irreversible change on another machine, or an action after the task read untrusted content."
+          ],
+          "description": "The approval level each AtlasMind session starts at. Each level lets through everything the one before it does. User settings only: a workspace value is ignored, and an untrusted workspace always starts at Ask. Change the level for the current session with AtlasMind: Set Approval Mode.",
+          "markdownDescription": "The approval level each AtlasMind session starts at. **Each level lets through everything the one before it does**, the way Claude Code's permission modes do.\n\n- `ask` (default): ask before anything `atlasmind.toolApprovalMode` does not let through. Every card offers **Allow all … for this task**, so one answer covers the rest of the task.\n- `accept-edits`: also let through changes to files and memory inside the workspace — file writes, edits and patches are checkpointed first; deleting still asks — and checks: tests, lint, build, typecheck. Those checks run the repository's own scripts, which this level also lets the agent edit.\n- `auto`: also let a separate model call review commits and package scripts against the task. It may cost tokens; when it is unsure, it asks you.\n- `bypass`: let everything through **unless the agent reaches outside its task** — a change on another machine that cannot be undone (a protected-branch, tag or force push, an HTTP write, an external tool AtlasMind cannot identify), or an action after the task read untrusted content.\n\nNo level enables a capability that is switched off (`atlasmind.allowTerminalWrite`, dry run, the sandbox), and a path outside the workspace is refused at every level.\n\n**User settings only.** A repository's `.vscode/settings.json` is text somebody else wrote, so a workspace value is ignored, and an untrusted workspace always starts at Ask. Change the level for the current session with **AtlasMind: Set Approval Mode**, the status bar item, or the chat's approvals button."
         },
         "atlasmind.skillAutoSynthesisEnabled": {
           "type": "boolean",

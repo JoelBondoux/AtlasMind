@@ -6,6 +6,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.517.0] - 2026-11-03
+
+### Fixed
+
+- Twenty-two built-in skills asked for approval as though they were unidentified external tools,
+  and Autopilot and Bypass could not answer them. None was named by the tool classifier, so each
+  fell through to the name-based fallback, whose answer for a name with no read verb is the one
+  category no bypass may waive. That covered local reads (`diagnostics`, `framework-detect`,
+  `log-file-tail`, `code-symbols`, `workspace-observability`, `terminal-read`,
+  `vscode-extensions`) and local runs (`npm-scripts`, `test-run`), so a single "fix this" turn
+  could raise about twenty approval cards, `npm-scripts` alone once per call. Every built-in is now
+  classified on purpose, and a test fails if one ever reaches the fallback again. The local reads
+  no longer ask. `npm-scripts` grades exactly as the same command through `terminal-run` does.
+  `test-run` is a check, like `npm test`. Fetches, web searches, Resource Discovery and the editor
+  browser are remote reads: they still ask under the default policy, but Bypass and "Allow all"
+  can now answer them. An HTTP request that can change the other end still always asks.
+- The CLI could not use AtlasMind's own local read tools (`diagnostics`, `framework-detect` and the
+  rest), because it refused them as external tools. It now allows them as reads.
+
+### Added
+
+- **Approval levels.** **AtlasMind: Set Approval Mode**, the chat's approvals button, the status bar
+  and Project Dashboard → Workflow now offer four levels. Each one lets through everything the level
+  before it does:
+  - **Ask** follows `atlasmind.toolApprovalMode`.
+  - **Accept edits** also lets through reads, changes to files and memory in the workspace, and
+    checks (tests, lint, build, typecheck). Deleting still asks.
+  - **Auto** adds a model reviewer for commits and package scripts.
+  - **Bypass** lets everything through unless the agent reaches outside its task.
+
+  At every level, a change on another machine that cannot be undone still asks, and so does any
+  action after the task read untrusted content. A path outside the workspace is still refused,
+  and a capability that is switched off stays off.
+- **"Allow all … for this task"** on every ordinary approval card, for example "Allow all file
+  changes for this task". One answer covers that kind of action for the rest of the task. It
+  cannot reach past the cards that always ask, and it is cleared when the task ends.
+- `atlasmind.approvals.startupMode`: the level each session starts at (`ask` by default). Only your
+  user settings are read, so a repository cannot start you in Bypass, and an untrusted workspace
+  always starts at Ask.
+- An approval card raised while a level other than Ask is active says why that level is still
+  asking.
+
+### Changed
+
+- **Auto** now lets file edits and checks through without a model review, because it includes
+  Accept edits. The reviewer still judges commits and, newly, package scripts and formatter runs.
+- Starting a debug configuration or evaluating in a live debug session runs code, so it now
+  follows `atlasmind.allowTerminalWrite` like every other way of running code. Listing debug
+  configurations and sessions is a read.
+- `code-format` is graded as the formatter command it runs (a terminal write), because `npx` may
+  download the formatter first.
+- When a terminal write is refused because `atlasmind.allowTerminalWrite` is off, the refusal now
+  names the action it stopped.
+
 ## [0.516.8] - 2026-11-03
 
 ### Documentation

@@ -18,6 +18,28 @@ export function classifyToolInvocation(
   toolName: string,
   args: Record<string, unknown>,
 ): ToolInvocationPolicy {
+  return classifyBuiltinToolInvocation(toolName, args) ?? classifyUnknownToolName(toolName);
+}
+
+/**
+ * The classification of a tool AtlasMind ships, or `undefined` for any other
+ * name — which then goes to the name-based fallback.
+ *
+ * Split out so the fallback can be *asserted unreachable* for a built-in. Its
+ * answer for a name with no read verb is `network`/`high`, the one pair no
+ * bypass may waive, and that is the right answer for an MCP tool nobody can
+ * identify and the wrong one for a skill whose source is in this repository.
+ * Twenty-two built-ins reached it — `diagnostics`, `npm-scripts`,
+ * `framework-detect` and `log-file-tail` among them — so a single "fix this"
+ * turn raised about twenty approval cards that Autopilot and Bypass could not
+ * answer, each worded as though the agent were calling an unidentified
+ * external service. `tests/core/toolPolicy.test.ts` walks every registered
+ * built-in through this function and fails on `undefined`.
+ */
+export function classifyBuiltinToolInvocation(
+  toolName: string,
+  args: Record<string, unknown>,
+): ToolInvocationPolicy | undefined {
   switch (toolName) {
     case 'file-read':
     case 'file-search':
@@ -30,7 +52,92 @@ export function classifyToolInvocation(
     case 'git-blame':
     case 'diff-preview':
     case 'specialist-guidance':
+    // Local reads. Each reaches only read members of the skill context, which
+    // is also why `dryRun.ts` lets them run during a dry run (`local-read`).
+    case 'diagnostics':
+    case 'code-symbols':
+    case 'framework-detect':
+    case 'log-file-tail':
+    case 'terminal-read':
+    case 'vscode-extensions':
+    case 'workspace-observability':
       return { category: toolName.startsWith('git-') ? 'git-read' : 'read', risk: 'low', summary: `run ${toolName}` };
+
+    // Workspace edits made through the editor rather than through a file write:
+    // the same answer as `file-edit`, and the same checkpoint before them.
+    case 'memory-delete':
+      return { category: 'workspace-write', risk: 'high', summary: 'delete an SSOT memory entry and its file' };
+    case 'rename-symbol':
+      return { category: 'workspace-write', risk: 'high', summary: 'rename a symbol in every file that references it' };
+    case 'code-action':
+      return args['action'] === 'list'
+        ? { category: 'read', risk: 'low', summary: 'list the code actions available at a position' }
+        : { category: 'workspace-write', risk: 'high', summary: 'apply a code action (a quick-fix or refactoring) to workspace files' };
+
+    // A dedicated skill grades exactly as the raw command it replaces — the
+    // rule `git-push` established. `npm-scripts run test` and `terminal-run npm
+    // run test` are one action and must ask one question; anything other than
+    // a listing is the run, matching the skill's own default.
+    case 'npm-scripts': {
+      const action = typeof args['action'] === 'string' ? args['action'] : 'list';
+      if (action === 'list') {
+        return { category: 'read', risk: 'low', summary: 'list the scripts in package.json' };
+      }
+      const script = typeof args['script'] === 'string' ? args['script'].trim() : '';
+      return classifyTerminalInvocation({ command: 'npm', args: script ? ['run', script] : ['run'] });
+    }
+    // A test runner, as `npm test` is: it runs the repository's test code and
+    // reports. `terminal-read` is that category's name for it.
+    case 'test-run':
+      return { category: 'terminal-read', risk: 'medium', summary: 'run the test suite (this runs the repository\'s own test code)' };
+    // Runs a formatter process over files, and `npx` fetches one that is not
+    // installed — `npx prettier --write` through `terminal-run` grades the same.
+    case 'code-format':
+      return { category: 'terminal-write', risk: 'high', summary: 'run a formatter over workspace files (npx may download it first)' };
+
+    // Starting a debug configuration runs the program; evaluating in a live
+    // session can call its functions. Both are running code, so both answer
+    // to `allowTerminalWrite` like every other way of running it.
+    case 'debug-launch':
+      return (typeof args['action'] === 'string' ? args['action'] : 'list') === 'list'
+        ? { category: 'read', risk: 'low', summary: 'list debug configurations' }
+        : { category: 'terminal-write', risk: 'high', summary: `start the debug configuration "${clipForSummary(args['name'])}" (this runs the program)` };
+    case 'debug-session':
+      return (typeof args['action'] === 'string' ? args['action'] : 'list') === 'list'
+        ? { category: 'read', risk: 'low', summary: 'list debug sessions' }
+        : { category: 'terminal-write', risk: 'high', summary: 'evaluate an expression in the live debug session (it can call the program\'s functions)' };
+    // Editor state, not files, and removed as easily as added.
+    case 'debug-breakpoint': {
+      const action = typeof args['action'] === 'string' ? args['action'] : 'list';
+      return action === 'list'
+        ? { category: 'read', risk: 'low', summary: 'list breakpoints' }
+        : { category: 'workspace-write', risk: 'low', summary: `${action} breakpoints` };
+    }
+
+    // Reads that leave the machine. `network-read`, not `network`: they change
+    // nothing elsewhere, so they are below the ceiling — but they carry
+    // model-chosen text off the machine, so they still ask under the default
+    // policy and still need a fresh approval once the turn has read untrusted
+    // content (`contextProvenance.ts`). Destinations are screened by
+    // `egressDestinationPolicy` whatever the approval says.
+    case 'web-fetch':
+      return { category: 'network-read', risk: 'medium', summary: `fetch ${clipForSummary(args['url'])}` };
+    case 'simple-browser':
+      return { category: 'network-read', risk: 'medium', summary: `open ${clipForSummary(args['url'])} in the editor's browser` };
+    case 'exa-search':
+      return { category: 'network-read', risk: 'medium', summary: 'search the web through Exa (the query leaves the machine)' };
+    case 'discover-resources':
+      return { category: 'network-read', risk: 'medium', summary: 'search Resource Discovery registries (the query leaves the machine)' };
+    // The method decides, with the skill's own default: GET unless a body is
+    // given. Anything that can change the other end stays at the ceiling.
+    case 'http-request': {
+      const method = typeof args['method'] === 'string'
+        ? args['method'].toUpperCase()
+        : typeof args['body'] === 'string' && args['body'] ? 'POST' : 'GET';
+      return ['GET', 'HEAD', 'OPTIONS'].includes(method)
+        ? { category: 'network-read', risk: 'medium', summary: `send an HTTP ${method} request to ${clipForSummary(args['url'])}` }
+        : { category: 'network', risk: 'high', summary: `send an HTTP ${method} request to ${clipForSummary(args['url'])}, which can change something on that server` };
+    }
 
     // Downloads refs from the configured remote and changes nothing in the
     // working tree — the same two answers as an MCP read: *will this change
@@ -181,8 +288,17 @@ export function classifyToolInvocation(
       return classifyDockerInvocation(args);
 
     default:
-      return classifyUnknownToolName(toolName);
+      return undefined;
   }
+}
+
+/** A model-chosen value shown in an approval summary: one line, bounded. */
+function clipForSummary(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    return '(not given)';
+  }
+  const line = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  return line.length > 120 ? `${line.slice(0, 117)}…` : line;
 }
 
 /**
@@ -195,8 +311,10 @@ export function classifyToolInvocation(
  * autopilot is offered as an answer to any approval dialog, so a single click
  * on a low-risk tool bought unattended approval for the rest of the session.
  *
- * The ceiling is deliberately **narrow**: one pair, matching four of the thirty-
- * two classifications in this file. A ceiling over every `high` would prompt on
+ * The ceiling is deliberately **narrow**: one pair, reached by a handful of
+ * argument shapes and by the unknown-tool fallback — and, by test, by no
+ * built-in skill classified by name except the push shapes below. A ceiling
+ * over every `high` would prompt on
  * ordinary file writes, and the friction that gets a gate switched off wholesale
  * is a worse outcome than the gate being slightly permissive — the same
  * reasoning that gave `network-read` its own category.
@@ -206,7 +324,8 @@ export function classifyToolInvocation(
  * is a `git push` to a protected branch, of a tag, with force, or to a branch
  * the call does not name (an ordinary push to a named working branch grades
  * `medium` — see {@link classifyGitPushInvocation}), deleting a remote branch,
- * and — the case that matters most —
+ * an `http-request` with a method that can change the other end, and — the
+ * case that matters most —
  * **any external tool AtlasMind could not identify**, since an unrecognised MCP
  * tool falls here by name and was previously auto-approved under autopilot.
  *
@@ -257,16 +376,11 @@ export function requiresToolApproval(mode: ToolApprovalMode, policy: ToolInvocat
       // classifies here on its name alone, so under the default mode it ran and
       // shipped whatever it was asked for with no prompt at all.
       //
-      // The dialog volume this creates is currently carried by `bypass-task`,
-      // which the approval dialog does offer.
-      //
-      // `ToolApprovalManager.bypassCategory` exists for exactly this and is the
-      // narrower answer — approve *this category* for the rest of the task
-      // rather than everything — but nothing calls it: `ToolApprovalDecision`
-      // has four values and none of them is a per-category grant. An earlier
-      // version of this comment cited it as the mitigation, which described a
-      // wiring that was never built. The method and its ceiling behaviour are
-      // tested, so wiring it up is a UI change rather than a policy one.
+      // The dialog volume this creates is carried by the card's "Allow all …
+      // for this task" (`allow-category` → `ToolApprovalManager.bypassCategory`):
+      // the first prompt of a kind approves that kind for the rest of the task,
+      // below the ceiling. One dialog per kind per task, never zero. The
+      // session levels above Ask (`approvalModes.ts`) reduce it further.
       return policy.category !== 'read' && policy.category !== 'git-read';
     case 'ask-on-external':
       return policy.category === 'terminal-read' || policy.category === 'terminal-write' ||

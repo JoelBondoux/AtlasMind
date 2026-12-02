@@ -1,8 +1,11 @@
 # Architecture Overview
 
 Session approval state is owned by `toolApprovalManager.ts`; `approvalModes.ts` bounds eligible
-actions, payloads (16,000 characters), strict JSON replies and a 20-second wait. Ask, Auto and Bypass
-are distinct, revocable runtime states. `OrchestratorHooks.onToolApprovalIntent` supplies host-owned
+actions, payloads (16,000 characters), strict JSON replies and a 20-second wait. Ask, Accept edits,
+Auto and Bypass are distinct, revocable runtime states and a ladder (`SESSION_APPROVAL_LEVELS`,
+`sessionModeWaives`, `OUT_OF_SCOPE_RULES`); a session starts at `readStartupApprovalMode`'s reading of
+the user-only `approvals.startupMode`. `toolPolicy.classifyBuiltinToolInvocation` classifies every
+built-in by name, so the name-based fallback is reached only by tools AtlasMind does not ship. `OrchestratorHooks.onToolApprovalIntent` supplies host-owned
 task intent separately from proposed arguments. `Orchestrator.reviewApproval` makes a tool-free call
 through guarded egress, refuses withheld evidence and unpriced/budget-blocked calls, and records
 `approval-reviewer` spend. Dashboard reviews re-check the session revision, declared stage and gates,
@@ -3826,7 +3829,8 @@ All shared types live in `src/types.ts`. See the [type definitions](../src/types
 | `OrchestratorHooks.onDryRunRecord` | Called for every call a dry run simulated or its context backstop refused, with a `DryRunRecord` (fingerprint and redacted preview, never the arguments); the extension files it in `DryRunLedger` and the *AtlasMind Dry Run* channel, the CLI writes it to stderr |
 | `OrchestratorHooks.onTaskSettled` | Called with every task id the gate may have been asked about once a request finishes, on every path; the extension wires it to `ToolApprovalManager.clearTask` |
 | `ProjectRunSubTaskArtifact.provenance` / `ProjectRunSeedResult.provenance` | What a recorded subtask read, so a resumed run seeds its dependents from it. Sanitized on read by `projectRunHistory`; unreadable is dropped, and absent is unrecorded (third-party) |
-| `ToolApprovalDecision` | `allow-once`, `bypass-task`, `autopilot`, `acknowledge-source` (allow this category for the rest of the task after seeing the untrusted source — only accepted on a card that offered it), `deny` |
+| `ToolApprovalDecision` | `allow-once`, `allow-category` ("Allow all … for this task": this card's category for the rest of its task, below the ceiling — default on ordinary cards, never answers a fresh approval), `bypass-task`, `autopilot`, `acknowledge-source` (allow this category for the rest of the task after seeing the untrusted source — only accepted on a card that offered it), `deny` |
+| `SessionApprovalMode` | `ask` · `accept-edits` · `auto` · `bypass`, most careful first; each lets through everything the one before it does. `bypass` is the Autopilot state. Declared with what each lets through in `approvalModes.ts` |
 | `PromotionPlan` | Assembled promotion: ordered guarded steps, preflight `checks`, blockers, gate flags, and an optional `remediation` |
 | `PromotionRemediation` | "Resolve & run" offer for fixable failing checks: `resolves`, assessed `targetVersion`/`bumpLevel`/`bumpReason`, `editsChangelog`, `commits`, `summary` |
 

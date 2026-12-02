@@ -1,9 +1,13 @@
 # Configuration Reference
 
-Ask/Auto/Bypass are temporary session modes selected with **AtlasMind: Set Approval Mode**, not a
-persisted setting. Ask uses `toolApprovalMode`; Auto reviews eligible requests through synthesis
-routing; Bypass grants eligible prompts. Workflow and terminal-write settings still constrain action.
-A repository cannot select a more permissive session mode for the operator.
+Ask / Accept edits / Auto / Bypass are session approval levels selected with **AtlasMind: Set Approval
+Mode**; each lets through everything the one before it does (`SESSION_APPROVAL_LEVELS` in
+`src/core/approvalModes.ts`). Ask uses `toolApprovalMode`; Accept edits adds reads, workspace edits
+other than deletions, and `terminal-read` checks; Auto adds a synthesis-routed reviewer for commits and
+package scripts; Bypass waives everything below the non-bypassable ceiling. Nothing waives a fresh
+approval after untrusted content. A session starts at `approvals.startupMode`, read from the user
+value only. Workflow and terminal-write settings still constrain action, and a repository cannot select
+a more permissive level for the operator.
 
 All AtlasMind settings live under the `atlasmind.*` namespace in VS Code.
 You can change them through the searchable, page-based Settings workspace (**AtlasMind: Open Settings Panel**) or directly in `.vscode/settings.json`.
@@ -136,7 +140,8 @@ When either mode is set to `auto`, the task profiler infers the appropriate leve
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `atlasmind.toolApprovalMode` | `string` | `"ask-on-write"` | Approval policy for tool execution. One of `always-ask`, `ask-on-write`, `ask-on-external`, `allow-safe-readonly`. |
+| `atlasmind.toolApprovalMode` | `string` | `"ask-on-write"` | Approval policy for tool execution at the Ask level. One of `always-ask`, `ask-on-write`, `ask-on-external`, `allow-safe-readonly`. |
+| `atlasmind.approvals.startupMode` | `string` | `"ask"` | The session approval level a session starts at: `ask`, `accept-edits`, `auto` or `bypass`. `scope: application`, and `readStartupApprovalMode` reads `inspect().globalValue` only — a workspace or folder value is ignored and named in the output channel, an unrecognised value reads as `ask`, and an untrusted workspace starts at `ask` whatever the value. Starting there raises no confirmation, because setting it was the deliberate act. |
 | `atlasmind.allowTerminalWrite` | `boolean` | `false` | Permit write-capable subprocesses such as installs and commits after explicit approval. |
 | `atlasmind.security.untrustedEscalationScope` | `string` | `"third-party"` | After a task has read untrusted content, a write, command or network call needs a **fresh** approval that Autopilot and Bypass Approvals cannot answer; reads stay free. `third-party` escalates after fetched pages, MCP answers, `gh` output, another agent's answer or any unidentified tool; `workspace-and-third-party` also after repository files, attachments and editor chat context. No `off` value — the release valve is *Allow for this task, I've seen the source* on the approval. An unrecognised value reads as the stricter scope. See `src/core/contextProvenance.ts`. |
 | `atlasmind.dryRun.enabled` | `boolean` | `false` | Dry run — *show me what would happen, nothing executes*. While on, a tool call runs only when it is a built-in skill `DRY_RUN_BUILTIN_TABLE` grades `local-read` (or `args` with arguments that classify as a read, e.g. `atlasmind-settings` `get`); everything else — writes, subprocesses (including `npm test`), git changes, network reads, MCP tools, workspace-scanned and synthesised skills, unknown names, `agent-handoff` — is answered with a `[DRY RUN — nothing was executed]` description naming the action, category, risk, rule and whether it would have asked for approval, with the arguments redacted. Simulated calls raise no approval, take no checkpoint, run no verifier, fire no tool webhook and absorb no provenance; a skill allowed to run gets a skill context whose every effect method throws. Worktree isolation and ACP tool delegation are off for a dry turn, and `find-tool` does not search Resource Discovery. Model calls (including the quarantined reader) still run and still cost money. **Outside the tool loop too** (`src/core/dryRunHost.ts`): routines and `/ship`, promotions, rollbacks and remediation, dashboard git and `gh` writes (reads still run), Director and Buzz sends, webhooks, MCP calls from any panel, terminal sends and run plans, installers, the portal deploy, website setup, engine launches, the local CI container, `/bootstrap`, live-service probes and AtlasMind's automatic writes are recorded in the same ledger instead of done, and a pressed button raises a notice saying so; a save an operator presses a button to make still happens. **Sticky for the turn**: on applies to the next tool call, off from the next turn. `scope: application` — user settings only, so a repository's workspace settings cannot change it. A value that is set but not `true`/`false` reads as **on**. See `src/core/dryRun.ts`. |
@@ -677,8 +682,9 @@ nothing, which is true and is only half the sentence: it is also the one read ca
 your data *off the machine*. A connected MCP server's `get_customer_data` classifies there on its name
 alone, so under the default mode it ran and sent whatever it was asked for with no prompt at all. The
 dialog volume that exemption bought is handled by the mechanism built for it instead — the first
-approval of a task can allow the category for the rest of it, so it is one dialog per task rather than
-one per call. `allow-safe-readonly` still lets it through, because that mode asks *did this change
+approval of a task offers **Allow all … for this task** (`allow-category`), so it is one dialog per
+kind of action per task rather than one per call. (That button was only wired up in v0.517.0; this
+paragraph described it before it existed.) `allow-safe-readonly` still lets it through, because that mode asks *did this change
 something?* and the honest answer is no.
 
 `ask-on-external` asks *did this leave the machine?*; `allow-safe-readonly` asks *did this change

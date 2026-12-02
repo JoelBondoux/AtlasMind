@@ -1565,7 +1565,7 @@ type ProjectDashboardMessage =
   | { type: 'markDeltaSeen' }
   | { type: 'setWorkflowGate'; payload: { key: string; enabled: boolean } }
   | { type: 'setAutomationCeiling'; payload: { level: string } }
-  | { type: 'setSessionApprovalMode'; payload: { mode: 'ask' | 'auto' | 'bypass' } }
+  | { type: 'setSessionApprovalMode'; payload: { mode: 'ask' | 'accept-edits' | 'auto' | 'bypass' } }
   | { type: 'createWorkflowConfig'; payload: { profile: string } }
   | { type: 'editWorkflowConfig'; payload: unknown }
   | { type: 'applyTeamRole'; payload: { roleId: string } }
@@ -2920,7 +2920,7 @@ interface DashboardGithubLinksSnapshot {
 }
 
 interface DashboardGuidedWorkflowSnapshot {
-  approvalMode?: 'ask' | 'auto' | 'bypass';
+  approvalMode?: 'ask' | 'accept-edits' | 'auto' | 'bypass';
   stages: WorkflowStageDefinition[];
   progress: WorkflowProgress;
   /**
@@ -19054,7 +19054,7 @@ export function isProjectDashboardMessage(message: unknown): message is ProjectD
     const payload = candidate['payload'] as Record<string, unknown> | undefined;
     return typeof payload === 'object' && payload !== null
       && typeof payload['mode'] === 'string'
-      && ['ask', 'auto', 'bypass'].includes(payload['mode']);
+      && ['ask', 'accept-edits', 'auto', 'bypass'].includes(payload['mode']);
   }
 
   // Both workflow writes touch a file that gets committed, so the shape is
@@ -19565,7 +19565,7 @@ export function normalizeDashboardPromptRequest(payload: unknown): { prompt: str
  * zero, and a repository with no CI reports "no checks" rather than "0% passing".
  */
 function buildGuidedWorkflowSnapshot(input: {
-  sessionApprovalMode?: 'ask' | 'auto' | 'bypass';
+  sessionApprovalMode?: 'ask' | 'accept-edits' | 'auto' | 'bypass';
   configuration: vscode.WorkspaceConfiguration;
   gitSnapshot: GitSnapshot;
   packageVersion: string;

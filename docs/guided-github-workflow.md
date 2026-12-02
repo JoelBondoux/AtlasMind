@@ -638,13 +638,16 @@ with a default disagrees in public, with a diff and a reviewer.
 
 ### Session approval modes
 
-The operator MAY select Ask, Auto or Bypass for this extension session. A repository MUST NOT select
-one on their behalf. Ask revokes session grants; restart resets the mode. Neither changes the
+The operator MAY select Ask, Accept edits, Auto or Bypass for this extension session, and MAY set the
+level a session starts at in their user settings. A repository MUST NOT select one on their behalf: a
+workspace value for the startup level MUST be ignored, and an untrusted workspace MUST start at Ask.
+Ask revokes session grants; restart returns to the operator's startup level. None changes the
 four-gate minimum.
 
 Dashboard issue creation/comments/reopening, PR creation/comments, and label/milestone creation MAY
 skip confirmation only with an enabled declared `auto` stage, an effective level of `auto`, and an
-operator-activated Auto or Bypass mode. Auto additionally requires a valid, bounded, tool-free model
+operator-activated Auto or Bypass mode. Accept edits waives local tool calls only and MUST NOT waive a
+Workflow write. Auto additionally requires a valid, bounded, tool-free model
 review of the exact action. Uncertainty or failure asks; Bypass uses the session grant. Closing
 reports, review verdicts, merges, deletions and release actions MUST retain explicit confirmation.
 Other dashboard operations retain their existing paths. The host MUST re-check the revision and

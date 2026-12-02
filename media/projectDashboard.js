@@ -13844,12 +13844,12 @@
         <p class="card-kicker">What AtlasMind may do</p>
         <div class="row-head">
           <span>Approval mode · this session</span>
-          <span class="segmented" role="group" aria-label="Approval mode">${['ask', 'auto', 'bypass'].map(mode =>
+          <span class="segmented" role="group" aria-label="Approval mode">${['ask', 'accept-edits', 'auto', 'bypass'].map(mode =>
             `<button type="button" data-action="session-approval-mode" data-payload="${mode}"
               class="${(wf.approvalMode || 'ask') === mode ? 'active' : ''}"
-              aria-pressed="${(wf.approvalMode || 'ask') === mode ? 'true' : 'false'}">${mode === 'ask' ? 'Ask' : mode === 'auto' ? 'Auto' : 'Bypass'}</button>`).join('')}</span>
+              aria-pressed="${(wf.approvalMode || 'ask') === mode ? 'true' : 'false'}">${mode === 'ask' ? 'Ask' : mode === 'accept-edits' ? 'Accept edits' : mode === 'auto' ? 'Auto' : 'Bypass'}</button>`).join('')}</span>
         </div>
-        <p class="stat-detail">Ask uses your configured tool policy. Auto uses a separate model to review eligible actions and asks you if uncertain. Bypass skips eligible prompts. Both reset on restart; choosing Ask revokes the session grants. Workflow writes still need the relevant stage and all gates to permit <code>auto</code>. Closing reports, approving or merging PRs, deleting labels and publishing still ask.</p>
+        <p class="stat-detail">Each level lets through everything the one before it does. Ask uses your configured tool policy. Accept edits also lets through workspace file changes (not deletions) and checks (tests, lint, build). Auto adds a separate model that reviews commits and package scripts and asks you if uncertain. Bypass skips every prompt unless the agent reaches outside its task — an irreversible remote change, or an action after reading untrusted content. A restart returns to <code>atlasmind.approvals.startupMode</code> (Ask unless you set it); choosing Ask revokes the session grants. Workflow writes still need the relevant stage and all gates to permit <code>auto</code>. Closing reports, approving or merging PRs, deleting labels and publishing still ask.</p>
         <p class="stat-detail">The effective level for any stage is the <em>lowest</em> of four independent gates. All four default closed, which is what keeps unattended action off until you deliberately allow it. Turning one off takes effect at once; allowing one asks you to confirm what it permits.</p>
         ${(enablement.requirements || []).length
           ? `<div class="dashboard-empty"><div>

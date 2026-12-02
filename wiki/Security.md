@@ -47,6 +47,13 @@ untrusted-content approvals and non-waivable operations remain explicit. Mode re
 in-flight reviews; Ask revokes grants and restart resets them. Reviews use normal egress/privacy and
 daily-budget controls and record their cost. Workflow writes retain their pre-action audit record.
 
+The four session levels (Ask, Accept edits, Auto, Bypass) are a ladder checked by a property test. A
+lower level never asks about something a higher one let through, and the non-bypassable ceiling
+holds at every level, Bypass included. The level a session starts at, `atlasmind.approvals.startupMode`,
+is read from the **user** value only: a repository's `.vscode/settings.json` is text somebody else
+wrote, and a workspace value of `bypass` would hand every clone of it unattended approval. A workspace
+value is ignored and named in the output channel, and an untrusted workspace starts at Ask.
+
 **AtlasMind assumes everything could be hostile, and behaves accordingly.**
 
 Your chat input, your workspace files, retrieved memory, model output, web pages, issue text, MCP tool
@@ -323,8 +330,16 @@ Autopilot and per-task bypass mean *stop asking me about this*. They do not mean
 about anything*. One category is beyond all of them: something that leaves your machine, changes
 something there, and cannot be undone from here — a `git push` to a protected branch, of a tag, with
 force, or without the branch named; deleting a remote branch; or any external tool AtlasMind cannot
-identify by name. An ordinary push of a named working branch is below the ceiling, and `terminal-run`
-refuses `git push` outright so the raw command cannot route around the grading.
+identify by name, or an HTTP request whose method can change the other end. An ordinary push of a
+named working branch is below the ceiling, and `terminal-run` refuses `git push` outright so the raw
+command cannot route around the grading.
+
+"Cannot identify" has to mean a tool AtlasMind did not write. Until v0.517.0, twenty-two **built-in**
+skills were not named by the classifier and reached the same fallback, so local reads such as
+`diagnostics` sat at the ceiling and asked under Autopilot. That made the ceiling look like noise, and
+noise trains people to click through it. Every built-in is now classified on purpose, and
+`tests/core/toolPolicy.test.ts` fails if one reaches the fallback. Among built-ins, only the push
+shapes and the HTTP write remain at the ceiling.
 
 Before v0.433.0 there was no such limit, and because Autopilot is offered as an answer to *any*
 approval dialog, one click on a harmless tool bought unattended approval of all three for the rest of

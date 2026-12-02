@@ -340,12 +340,18 @@ export interface ToolApprovalState {
 
   /**
    * When true, all tool calls bypass approval for the entire session.
-   * Cleared when the user toggles it off or the extension restarts.
+   * Cleared when the user toggles it off or the extension restarts (a session
+   * then starts at `atlasmind.approvals.startupMode`).
    */
   autopilot: boolean;
 }
 
-export type SessionApprovalMode = 'ask' | 'auto' | 'bypass';
+/**
+ * The approval level for this session, most careful first; each lets through
+ * everything the one before it does. `bypass` is the same state as Autopilot.
+ * The ladder, and what no level waives, is declared in `core/approvalModes.ts`.
+ */
+export type SessionApprovalMode = 'ask' | 'accept-edits' | 'auto' | 'bypass';
 
 /** Host-owned evidence for a single prompt waiver; never execution instructions. */
 export interface ApprovalReviewInput {
@@ -398,8 +404,13 @@ export interface ToolInvocationPolicy {
  * task, I have seen where the content came from". It is only ever offered on
  * such a request, and the manager refuses it on a request that did not list it
  * — an ordinary approval card cannot be answered with it.
+ *
+ * `allow-category` answers "yes, and stop asking about this *kind* of action for
+ * the rest of this task" — the narrower sibling of `bypass-task`. It never
+ * reaches past the non-bypassable ceiling, and it was granted before any taint,
+ * so it cannot answer a fresh approval either.
  */
-export type ToolApprovalDecision = 'allow-once' | 'bypass-task' | 'autopilot' | 'acknowledge-source' | 'deny';
+export type ToolApprovalDecision = 'allow-once' | 'allow-category' | 'bypass-task' | 'autopilot' | 'acknowledge-source' | 'deny';
 
 /**
  * Where a piece of prompt content came from.

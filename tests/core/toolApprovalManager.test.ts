@@ -4,11 +4,13 @@ import { ToolApprovalManager } from '../../src/core/toolApprovalManager.ts';
 describe('ToolApprovalManager', () => {
   it('reviews an existing ordinary card when Auto is selected, but not an explicit-only card', async () => {
     const manager = new ToolApprovalManager();
-    manager.setTaskIntent('task', 'Edit the file');
+    manager.setTaskIntent('task', 'Commit the fix');
     const reviewer = vi.fn().mockResolvedValue({ decision: 'allow', rule: 'auto/reviewer-approved' });
     manager.setAutomaticReviewer(reviewer);
-    const request = { taskId: 'task', toolName: 'file-edit', category: 'workspace-write' as const, risk: 'high' as const, summary: 'edit' };
-    const reviewInput = { kind: 'tool' as const, name: 'file-edit', args: {}, intent: 'Edit the file', policy: { category: request.category, risk: request.risk, summary: request.summary } };
+    // A commit, because an edit is answered by the level itself (Auto includes
+    // Accept edits) and never reaches the reviewer.
+    const request = { taskId: 'task', toolName: 'git-commit', category: 'git-write' as const, risk: 'high' as const, summary: 'commit' };
+    const reviewInput = { kind: 'tool' as const, name: 'git-commit', args: { paths: ['a.ts'] }, intent: 'Commit the fix', policy: { category: request.category, risk: request.risk, summary: request.summary } };
     const ordinary = manager.requestApproval(request, reviewInput);
     void manager.requestApproval({ ...request, allowedDecisions: ['allow-once', 'deny'] }, reviewInput);
     manager.setApprovalMode('auto');
@@ -23,8 +25,8 @@ describe('ToolApprovalManager', () => {
     const manager = new ToolApprovalManager();
     let approve: () => void = () => undefined;
     manager.setAutomaticReviewer(() => new Promise(resolve => { approve = () => resolve({ decision: 'allow', rule: 'auto/reviewer-approved' }); }));
-    const policy = { category: 'workspace-write' as const, risk: 'high' as const, summary: 'edit' };
-    void manager.requestApproval({ taskId: 'task', toolName: 'file-edit', ...policy }, { kind: 'tool', name: 'file-edit', intent: 'edit', args: {}, policy });
+    const policy = { category: 'git-write' as const, risk: 'high' as const, summary: 'commit' };
+    void manager.requestApproval({ taskId: 'task', toolName: 'git-commit', ...policy }, { kind: 'tool', name: 'git-commit', intent: 'commit', args: { paths: ['a.ts'] }, policy });
     manager.setApprovalMode('auto');
     manager.setApprovalMode('ask');
     approve();
@@ -321,5 +323,72 @@ describe('ToolApprovalManager — the release valve after untrusted content', ()
     manager.acknowledgeTaint('task-g', 'git-write');
     manager.reset();
     expect(manager.hasAcknowledgedTaint('task-g', 'git-write')).toBe(false);
+  });
+});
+
+describe('ToolApprovalManager — levels and "Allow all … for this task"', () => {
+  const edit = { taskId: 'task', toolName: 'file-edit', category: 'workspace-write' as const, risk: 'high' as const, summary: 'edit' };
+  const check = { taskId: 'task', toolName: 'terminal-run', category: 'terminal-read' as const, risk: 'medium' as const, summary: 'npm test' };
+  const commit = { taskId: 'task', toolName: 'git-commit', category: 'git-write' as const, risk: 'high' as const, summary: 'commit' };
+  const push = { taskId: 'task', toolName: 'git-push', category: 'network' as const, risk: 'high' as const, summary: 'push main' };
+
+  it('Accept edits lets edits and checks through and still asks about commits', () => {
+    const manager = new ToolApprovalManager();
+    manager.setApprovalMode('accept-edits');
+    expect(manager.getApprovalMode()).toBe('accept-edits');
+    expect(manager.shouldBypass('task', edit, 'file-edit')).toBe(true);
+    expect(manager.shouldBypass('task', check, 'terminal-run')).toBe(true);
+    expect(manager.shouldBypass('task', edit, 'file-delete')).toBe(false);
+    expect(manager.shouldBypass('task', commit, 'git-commit')).toBe(false);
+    manager.setApprovalMode('ask');
+    expect(manager.shouldBypass('task', edit, 'file-edit')).toBe(false);
+  });
+
+  it('switching to Accept edits answers the ordinary cards it covers, and only those', async () => {
+    const manager = new ToolApprovalManager();
+    const editCard = manager.requestApproval(edit);
+    void manager.requestApproval(commit);
+    // A fresh approval after untrusted content lists its own decisions; no level may answer it.
+    void manager.requestApproval({ ...edit, allowedDecisions: ['allow-once', 'acknowledge-source', 'deny'] });
+    manager.setApprovalMode('accept-edits');
+    await expect(editCard).resolves.toBe('allow-once');
+    expect(manager.listPendingRequests().map(request => request.toolName).sort()).toEqual(['file-edit', 'git-commit']);
+    manager.reset();
+  });
+
+  it('Bypass still asks at the ceiling', () => {
+    const manager = new ToolApprovalManager();
+    manager.setApprovalMode('bypass');
+    expect(manager.shouldBypass('task', push, 'git-push')).toBe(false);
+    expect(manager.shouldBypass('task', commit, 'git-commit')).toBe(true);
+  });
+
+  it('"Allow all … for this task" answers this card and the same kind for the same task, nothing else', async () => {
+    const manager = new ToolApprovalManager();
+    const first = manager.requestApproval(edit);
+    const sibling = manager.requestApproval({ ...edit, summary: 'edit another' });
+    void manager.requestApproval(commit);
+    void manager.requestApproval({ ...edit, taskId: 'other-task' });
+    const [clicked] = manager.listPendingRequests();
+    expect(manager.resolvePendingRequest(clicked!.id, 'allow-category')).toBe(true);
+    await expect(first).resolves.toBe('allow-category');
+    await expect(sibling).resolves.toBe('allow-category');
+    expect(manager.listPendingRequests().map(request => `${request.taskId}:${request.toolName}`).sort())
+      .toEqual(['other-task:file-edit', 'task:git-commit']);
+    expect(manager.shouldBypass('task', edit, 'file-edit')).toBe(true);
+    expect(manager.shouldBypass('other-task', edit, 'file-edit')).toBe(false);
+    manager.clearTask('task');
+    expect(manager.shouldBypass('task', edit, 'file-edit')).toBe(false);
+    manager.reset();
+  });
+
+  it('"Allow all … for this task" cannot reach past the ceiling or answer a card that did not offer it', () => {
+    const manager = new ToolApprovalManager();
+    void manager.requestApproval({ ...edit, allowedDecisions: ['allow-once', 'acknowledge-source', 'deny'] });
+    const [taintCard] = manager.listPendingRequests();
+    expect(manager.resolvePendingRequest(taintCard!.id, 'allow-category')).toBe(false);
+    manager.bypassCategory('task', 'network');
+    expect(manager.shouldBypass('task', push, 'git-push')).toBe(false);
+    manager.reset();
   });
 });

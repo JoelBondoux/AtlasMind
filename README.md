@@ -4,7 +4,7 @@
 
 <h1 align="center">AtlasMind</h1>
 
-<p align="center"><sub> · <strong>Current source version: 0.516.8</strong> · </sub></p>
+<p align="center"><sub> · <strong>Current source version: 0.517.0</strong> · </sub></p>
 
 
 <p align="center">
@@ -178,6 +178,15 @@ important limits on overrides and compliance claims.
 
 ---
 
+## What's new in 0.517.0
+
+**Far fewer approval prompts.** Twenty-two of AtlasMind's own tools, including diagnostics and package
+scripts, asked as if they were unknown external services, and Bypass couldn't silence them. They're
+classified properly now. Choose how much AtlasMind asks with four levels: **Ask**, **Accept edits**,
+**Auto** and **Bypass**. Bypass still stops for a change on another machine that can't be undone, and
+for anything after the agent read untrusted content. Every card also offers **Allow all … for this
+task**, and `atlasmind.approvals.startupMode` sets the level each session starts at.
+
 ## What's new in 0.516.8
 
 The published baseline now names **v0.516.7**, carrying the reviewed database, WebSocket,
@@ -188,13 +197,6 @@ MCP/ACP SDK, developer-tooling and security updates. This source update records 
 Full-history secret scans recognize individually reviewed historical test values and public
 identifiers. Exceptions identify each original finding; detection stays active for future secrets.
 The follow-up dependency review also includes ESLint 10.14.0.
-
-## What's new in 0.516.6
-
-Eight dependency updates are reviewed together: database drivers, WebSockets, MCP/ACP SDKs,
-developer tooling, security fixes and GitHub Actions pins. ACP remains on stable protocol v1,
-with transport checks for replies, permission denial and cancellation. See
-[development guidance](docs/development.md#reviewed-dependency-updates) for the reviewed versions.
 
 Only the three newest releases are summarised here. The last Marketplace publication, **v0.516.7**, is
 the build the Marketplace serves; every release, older ones included, is written up in full in
@@ -319,7 +321,8 @@ Everything is in the AtlasMind Settings panel, or under `atlasmind.*` in VS Code
 | `cost.historyLocation` | `machine-private` | Where this project's spend history lives. `repository` makes it diffable and report-readable; changing it moves what's already there |
 | `producerReport.publishEnabled` | `false` | Allow the producer report to be prepared for GitHub Pages. A Pages site is public **even from a private repository** |
 | `producerReport.publishRisks` · `publishCost` | `false` | Add the risk register or cost to the published page. Off separately, because each is a disclosure |
-| `toolApprovalMode` | `ask-on-write` | How often AtlasMind asks before acting |
+| `toolApprovalMode` | `ask-on-write` | How often AtlasMind asks before acting at the Ask level |
+| `approvals.startupMode` | `ask` | The approval level each session starts at: `ask`, `accept-edits`, `auto` or `bypass`. Each lets through everything the one before it does; Bypass still asks before an irreversible remote change or an action after untrusted content. User settings only, and an untrusted workspace starts at Ask |
 | `allowTerminalWrite` | `false` | Whether approved terminal commands may change things |
 | `security.untrustedEscalationScope` | `third-party` | After a task reads untrusted content, writes and network calls need a fresh approval Autopilot cannot answer. Reads stay free; there is no off |
 | `dryRun.enabled` | `false` | Dry run: every tool call that would write, run a subprocess or reach the network is described instead of run, and AtlasMind's own actions outside a turn — routines, promotions, dashboard git and GitHub writes, messages, terminal sends, installers, automatic writes — are recorded instead of done; only reads run. Model calls still run. On applies at once, off from the next turn. User settings only |
@@ -342,14 +345,15 @@ Everything is in the AtlasMind Settings panel, or under `atlasmind.*` in VS Code
 | `routines.scheduling.enabled` | `false` | Let routines that declare a `schedule:` run on their own while the editor is open, each in its own worktree, once you approve their exact steps. Never pushes, merges or installs unattended |
 | `buzz.revokedIdentities` | `[]` | Buzz identities AtlasMind no longer trusts. Their messages, and those of any agent they authorised, never become work. Read from every scope, so a repository can revoke but never un-revoke |
 
-All 177 settings are documented in the [Configuration reference](wiki/Configuration.md).
+All 178 settings are documented in the [Configuration reference](wiki/Configuration.md).
 
 ---
 
 ## Extension commands
 
-**AtlasMind: Set Approval Mode** selects Ask, Auto or Bypass for this extension session. The same
-selector is in chat and Project Dashboard → Workflow. **AtlasMind: Toggle Autopilot** remains the
+**AtlasMind: Set Approval Mode** selects Ask, Accept edits, Auto or Bypass for this extension
+session; each level lets through everything the one before it does. The same selector is in chat,
+the status bar and Project Dashboard → Workflow. **AtlasMind: Toggle Autopilot** remains the
 shortcut for the existing session Bypass grant. **AtlasMind: Revoke a Buzz Identity** stops AtlasMind
 turning a Buzz identity's messages — and those of any agent it authorised — into work, and shows the owner
 the Buzz-side command to run. **AtlasMind: Recommend Buzz Personas** suggests Buzz persona teams and saves
