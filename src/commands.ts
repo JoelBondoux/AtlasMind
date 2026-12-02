@@ -157,6 +157,7 @@ async function openRecommendedMcpAddWorkspace(atlas: AtlasMindContext, server: R
       statusKind,
       statusMessage,
     },
+    { toolGrants: atlas },
   );
 }
 
@@ -1380,7 +1381,18 @@ export function registerCommands(
         atlas.extensionContext,
         atlas.mcpServerRegistry,
         () => atlas.skillsRefresh.fire(),
+        undefined,
+        { toolGrants: atlas },
       );
+    }),
+
+    // Which installed tools chat may use beyond each agent's own skills. Takes
+    // a grant key (chat buttons), an MCP server tree item, or nothing.
+    vscode.commands.registerCommand('atlasmind.manageChatToolAccess', async (target?: unknown, options?: unknown) => {
+      const atlas = requireAtlas();
+      if (!atlas) { return; }
+      const { runManageChatToolAccess } = await import('./views/toolGrantActions.js');
+      await runManageChatToolAccess(atlas, target, options);
     }),
 
     // ── Agentic Resource Discovery (ARD) ─────────────────────────

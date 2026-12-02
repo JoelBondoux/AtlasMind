@@ -2,7 +2,7 @@
   "name": "atlasmind",
   "displayName": "AtlasMind",
   "description": "AI project management for VS Code: roadmap, risk, tech debt, compliance, testing and release tracked from your own repository — with a multi-agent AI team, or the AI coding tool you already use.",
-  "version": "0.524.0",
+  "version": "0.525.0",
   "publisher": "JoelBondoux",
   "preview": false,
   "license": "SEE LICENSE IN OSMFEULA.txt",
@@ -561,6 +561,11 @@
         "command": "atlasmind.openMcpServers",
         "title": "AtlasMind: Manage MCP Servers",
         "icon": "$(plug)"
+      },
+      {
+        "command": "atlasmind.manageChatToolAccess",
+        "title": "AtlasMind: Manage Chat Tool Access",
+        "icon": "$(comment-discussion)"
       },
       {
         "command": "atlasmind.mcpServers.showSummary",
@@ -1217,6 +1222,11 @@
           "group": "inline@1"
         },
         {
+          "command": "atlasmind.manageChatToolAccess",
+          "when": "view == atlasmind.mcpServersView && viewItem =~ /^mcp-server-/",
+          "group": "inline@2"
+        },
+        {
           "command": "atlasmind.ard.toggleFinder",
           "when": "view == atlasmind.discoveryView && viewItem =~ /^ard-finder-/",
           "group": "inline@1"
@@ -1632,6 +1642,13 @@
           "default": true,
           "description": "Enable Agentic Resource Discovery (ARD): the Resource Discovery tab in Settings, the /discover chat command, and the read-only discover-resources skill. Discovery only finds resources; it never installs anything without your action.",
           "markdownDescription": "Enable [Agentic Resource Discovery](https://github.com/ards-project/ard-spec) (ARD).\n\nWhen on, AtlasMind exposes the **Resource Discovery** panel, the `/discover` chat command, and a read-only `discover-resources` skill agents can call mid-task. Discovery is **before invocation** — it only locates resources; nothing is installed without your explicit action, and Agent Finders ship disabled."
+        },
+        "atlasmind.toolGrants.suggestInChat": {
+          "type": "boolean",
+          "default": true,
+          "description": "When a chat request could use an installed tool that chat may not use yet (a connected MCP server, a custom skill, or a skill you switched off), show chips under the reply to enable it for this chat, this project, or all projects. Turning this off hides the chips; tools you already granted keep working. Grants are stored in VS Code workspace or global state, never in settings, so a repository cannot grant itself a tool.",
+          "markdownDescription": "When a chat request could use an installed tool that chat may not use yet — a connected MCP server, a custom skill, or a skill you switched off — show chips under the reply to enable it for **this chat**, **this project**, or **all projects**.\n\nTurning this off hides the chips; grants you already made keep working. Manage them with **AtlasMind: Manage Chat Tool Access** or the MCP Servers panel. Grants are stored in VS Code workspace or global state, never in settings, so a repository cannot grant itself a tool, and every call still goes through tool approval.",
+          "scope": "window"
         },
         "atlasmind.ard.federationMode": {
           "type": "string",
@@ -2833,7 +2850,12 @@
           "type": "string",
           "scope": "resource",
           "default": "off",
-          "enum": ["off", "auto", "hosted", "local"],
+          "enum": [
+            "off",
+            "auto",
+            "hosted",
+            "local"
+          ],
           "enumDescriptions": [
             "AtlasMind never reads or changes the repository's runner variable.",
             "Use GitHub-hosted runners while the allowance lasts; switch to the local runner when GitHub refuses runs for billing, and back when the allowance is readable again.",

@@ -595,6 +595,7 @@ The execution path is intentionally split so extending AtlasMind does not requir
 - `Orchestrator` owns model routing, tool-loop execution, retries, failover, and final task results.
 - `ProjectRunHistory` persists reviewable run telemetry for autonomous workflows.
 - `ToolWebhookDispatcher` emits external audit events without becoming a hard dependency of the core tool loop.
+- `ToolGrantStore` (`src/core/toolGrants.ts`) holds a person's chat tool grants; the Orchestrator gets a read-only `ToolGrantProvider` and cannot write one.
 
 That separation is the current answer to scaling the number of agents and tools: operational metadata and extension points stay in their own services, while orchestration only composes them.
 
@@ -692,7 +693,19 @@ Under `atlasmind.sandbox.mode = require` (0.500.0), the skill context's `runComm
 - **Git integration flows select the write tools as a set.** Merging, rebasing, cherry-picking and promoting are one task ending in a published change, and per-word selection produced incoherent bundles: "merge to main then publish" contains neither `commit` nor `push`, so it received the tools that describe a repository and none of the tools that change one. `commit` and `push` keep their own per-word rules, so asking about a commit does not hand over the ability to publish one.
 - **A promotion into a protected branch is a pull request, and the turn is told so.** When a message pairs a promotion or integration verb with `main`, `master`, `production`, `prod` or `stable` (`isProtectedBranchPromotionRequest`), the turn also receives `terminal-run` — `gh` lives behind it, and without it the only route left is a local merge — and `PROTECTED_PROMOTION_HINT` joins the system prompt: open a pull request, never merge, commit or push to the protected branch locally, tag only after the pull request has merged, and stop at a blocker rather than improvise around it. The planner already carried this rule; a single chat turn never saw it, which is how "promote staging to main and publish" merged into `main` locally and stalled at the tag.
 - **An escalating turn widens its selection once**, up to 18 tools, within the same eligibility pool. A thin answer is often a model that was never given the tool it needed, and re-routing to a stronger model does not fix that.
-- `SkillsRegistry.getSkillsForAgent(agent)` resolves the enabled eligibility pool. `selectTaskScopedSkills()` performs the per-turn narrowing before model capability routing and schema construction.
+- `SkillsRegistry.getSkillsForAgent(agent, grants?)` resolves the enabled eligibility pool. `selectTaskScopedSkills()` performs the per-turn narrowing before model capability routing and schema construction.
+- **Chat tool grants extend the pool, and only the pool.** The empty-list rule above stays true: an agent's own `skills` still admit built-ins only. A person can additionally grant a connected MCP server or a single skill to a chat; the optional `grants` argument adds those to the eligible pool for that turn. See *Chat tool grants* below.
+
+### Chat tool grants (`src/core/toolGrants.ts`)
+
+Every built-in agent is `task-scoped` with no pinned skills, so a connected MCP server could show `connected • 14 tools` in the sidebar while no chat agent could call any of them. A **grant** is a person's decision to let chat use one installed tool source. Rules:
+
+- **Two kinds of key**: `mcp-server:<serverId>` (all of a server's tools, listed under the server — one MCP tool is only ever granted through its server) and `skill:<skillId>` (a custom skill, or a skill the user switched off).
+- **Three scopes**: *This chat* (`session` — in memory, per conversation; ends when VS Code reloads or the chat is deleted), *This project* (`project` — VS Code `workspaceState`, key `atlasmind.toolGrants.project`) and *All projects* (`global` — `globalState`, key `atlasmind.toolGrants.global`). Grants are **never stored in settings**, so a repository's `.vscode/settings.json` cannot grant itself a tool. `ToolGrantStore` refuses to overwrite a stored document written by a newer version and holds at most 200 grants per scope.
+- **A grant is a person's act, never inferred.** It comes from a chip under a chat reply, the `@atlas` button, **AtlasMind: Manage Chat Tool Access**, or the MCP Servers panel. A model cannot grant. Webview and command arguments name a grant key and a scope, never describe one: the host re-resolves the key against the live MCP and skills registries (`resolveToolGrantSubject`) and, for a chip, accepts only a key that reply itself offered. *This chat* applies with no dialog; *This project* and *All projects* show a modal naming the tools, saying approval still applies and that the grant is stored on this machine, not in the repository.
+- **Admission only.** `getSkillsForAgent(agent, grants)` adds granted skills to the eligible pool and nothing more. A server grant never re-admits an MCP tool the user switched off — a grant naming that one skill does. A suspended (disconnected) skill is never admitted. The turn's capability envelope, persona ceilings, the 24-schema ceiling, tool policy, approval, MCP tool pins (a changed tool is held again) and the provenance/taint gate all still apply to a granted tool exactly as to any other. Agent handoff resolves the delegate's pool under the *caller's* grants, and the intersection rule is unchanged.
+- **Inactive tools are listed, and the chips are suggested without a model.** `collectInactiveTools` finds installed tools the agent cannot use: MCP tools grouped under their server, custom non-built-in skills, and skills the user switched off — never suspended ones, and never a built-in an allowlist agent left out. `suggestToolGrants` uses a published term table: a server or skill the request names is always offered; otherwise a tool whose name matches a distinctive word is. One generic word (list, get, status) alone suggests nothing, a match already covered by a tool in the pool is suppressed ("commit and push" does not offer a Git MCP server because built-in `git-commit` covers it), and at most three chips appear. Suggestions are not computed on sub-tasks or Change Story turns, nor when `atlasmind.toolGrants.suggestInChat` is off.
+- **Chat surfaces.** Under a reply each suggestion reads "<label> is connected but not enabled for chat (N tools). Enable for:" with *This chat* / *This project* / *All projects* chips, and "✓ … is enabled for …" once granted. The native `@atlas` chat shows one "Enable <label> for chat…" button per suggestion. The MCP Servers tree description reads `connected • 14 tools • chat: off` (or `chat: this project`, …), and each server card in the MCP Servers panel has a *Chat access* row with *Allow in this project*, *Allow in all projects* and *Turn off*.
 
 ### Enable / Disable
 
@@ -887,6 +900,8 @@ AtlasMind can connect to any [Model Context Protocol](https://modelcontextprotoc
 
 **Skill ID pattern**: `mcp:<serverId>:<toolName>`  
 **Source field**: `mcp://<serverId>/<toolName>`
+
+**Chat access.** Registered is not the same as usable in chat: a built-in agent's `task-scoped` policy with no pinned skills admits built-in skills only, so a connected server's tools reach chat only after a person allows the server — for one chat, this project or all projects — through a reply chip, **AtlasMind: Manage Chat Tool Access** (also the inline action on a server in the MCP Servers tree) or the *Chat access* row on the MCP Servers panel card (`setChatAccess`: `project`, `global` or `off`). See *Chat tool grants* above; pins, approval and the taint gate still apply to every call.
 
 MCP skills are registered in `SkillsRegistry` when a server connects, but **only the tools the pin rules allow** (`src/mcp/mcpToolPins.ts`). They can be individually disabled from the Skills view. A disconnect **suspends** a server's skills rather than disabling them: `SkillsRegistry.suspend` is kept apart from the user's `disable`, is never persisted (`getDisabledIds` returns only what the user disabled), and is lifted by `resume` when the server reconnects — for the tools the pin rules registered, and without touching a skill the user disabled themselves, before the disconnect or while the server was away. A held tool's skill is unregistered, so a reconnect has nothing to switch back on. Enabling a suspended skill by hand lifts the suspension, as enabling a disabled one always did.
 
@@ -1154,7 +1169,14 @@ Four rules, in `src/core/toolDiscovery.ts`:
 
 - **Discovery grants nothing.** It searches the agent's *eligible* pool, never the registry, so a skill
   the agent may not use is not nameable — otherwise the model plans around one it can never call. Every
-  authorization gate still applies at invocation.
+  authorization gate still applies at invocation. Skills a person granted to the chat (see *Chat tool
+  grants*) are part of the eligible pool.
+- **Installed but not enabled is named, not hidden.** When inactive tools exist `find-tool` is offered,
+  and every call names installed-but-inactive matches: after weak local matches it adds "Also installed
+  but not enabled for chat"; on a full local miss it returns "Installed but not enabled for chat…" with
+  an instruction not to tell the user the capability is missing, and **skips the Resource Discovery
+  internet search** — an installed tool beats the internet. It names them so the reply's enable chips
+  make sense; it still enables nothing.
 - **Already-sent tools are excluded**, or the model rediscovers what it holds and searches again.
 - **A miss is final for the installed pool and says so**, rather than reading like an error and inviting a
   reworded retry against an unchanged pool. What happens next is the fall-through below.

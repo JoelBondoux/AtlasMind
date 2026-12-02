@@ -383,6 +383,13 @@ Skills, Models & budget, Testing and Maintenance, with advanced groups collapsed
 
 The third is deliberately separate, because its scope grows on its own.
 
+An agent's own list never admits a connected MCP server or a custom skill you did not name. You can
+extend what **chat** may use without editing any agent: allow a server or skill for one chat, this
+project or all projects (a chip under a reply, or **AtlasMind: Manage Chat Tool Access**). A grant only
+adds to the eligible pool for that chat — an agent's allowlist, a read-only persona's ceiling and the
+handoff intersection rule are unchanged, and a tool you switched off stays off unless you grant that
+one skill.
+
 Task-scoped selection carries unfinished work across short follow-ups. If the current session says a
 source edit is still outstanding, a direct instruction such as `commit and push` receives the bounded
 file read/write tools as well as the Git tools. This works with both older transcript context and the

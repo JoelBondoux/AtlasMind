@@ -4,7 +4,7 @@
 
 <h1 align="center">AtlasMind</h1>
 
-<p align="center"><sub> · <strong>Current source version: 0.524.0</strong> · </sub></p>
+<p align="center"><sub> · <strong>Current source version: 0.525.0</strong> · </sub></p>
 
 
 <p align="center">
@@ -178,6 +178,14 @@ important limits on overrides and compliance claims.
 
 ---
 
+## What's new in 0.525.0
+
+Connected MCP servers are no longer silently out of chat's reach. When a request could use one —
+or a custom skill, or a skill you switched off — the reply offers chips to enable it for **this
+chat**, **this project** or **all projects**, and `find-tool` names it instead of searching the
+internet. The MCP Servers tree and panel show each server's chat access; **AtlasMind: Manage Chat
+Tool Access** changes it. Every call still goes through tool approval.
+
 ## What's new in 0.524.0
 
 Plainer words across the Pipeline page, one shared **AtlasMind Local CI** output channel with a
@@ -189,12 +197,6 @@ an exploratory test charter for getting a pull request mergeable with no help.
 Pipeline's Needs-you card is ranked by a declared table — a blocked pull request first, then a
 folder that cannot run it yet, then a dead runner, then an old CI failure — and "check out the
 trusted branch" is now a confirmed button that refuses on a dirty working tree.
-
-## What's new in 0.522.0
-
-Runners & rules is now four numbered sections with a one-line definition each — what can run a
-check, where each kind goes, where opted-in workflows run this month, and how much of this computer
-CI may use — with the routing grid, dry run and fine-tuned limits behind **Show advanced**.
 
 Only the three newest releases are summarised here. The last Marketplace publication, **v0.516.7**, is
 the build the Marketplace serves; every release, older ones included, is written up in full in
@@ -338,11 +340,12 @@ Everything is in the AtlasMind Settings panel, or under `atlasmind.*` in VS Code
 | `sandbox.mode` | `off` | Whether agent commands must run in the container sandbox. Under `require` a command runs in it or is refused with the rule that stopped it — never on your machine instead; check availability with *Check Execution Sandbox*. The tightest scope wins, so a repository can ask for it but never switch it off |
 | `sandbox.image` | *(empty)* | The sandbox image, pinned as `name@sha256:<digest>`; a tag is refused and nothing is pulled. Machine-scoped, so a repository cannot choose it |
 | `sandbox.relaxTerminalApprovals` | `false` | Let a terminal write skip its approval prompt when it will run in a confirmed sandbox under `require`. Never after untrusted content, never past `allowTerminalWrite`, never for anything but a terminal write the sandbox would run; every skipped prompt is recorded with its attestation. Machine-scoped: a repository cannot loosen your approvals |
+| `toolGrants.suggestInChat` | `true` | Show chips under a chat reply offering to enable a connected MCP server, custom skill or switched-off skill for this chat, this project or all projects. Off hides the chips; grants already made keep working. Grants live in VS Code state, never in settings |
 | `terminal.passEnvironment` | `[]` | Exact names of credential-shaped environment variables to pass to agent commands anyway. Everything credential-shaped is otherwise withheld from what an agent runs; machine-scoped, so a repository cannot add a name |
 | `routines.scheduling.enabled` | `false` | Let routines that declare a `schedule:` run on their own while the editor is open, each in its own worktree, once you approve their exact steps. Never pushes, merges or installs unattended |
 | `buzz.revokedIdentities` | `[]` | Buzz identities AtlasMind no longer trusts. Their messages, and those of any agent they authorised, never become work. Read from every scope, so a repository can revoke but never un-revoke |
 
-All 177 settings are documented in the [Configuration reference](wiki/Configuration.md).
+All 178 settings are documented in the [Configuration reference](wiki/Configuration.md).
 
 ---
 
@@ -354,7 +357,9 @@ shortcut for the existing session Bypass grant. **AtlasMind: Revoke a Buzz Ident
 turning a Buzz identity's messages — and those of any agent it authorised — into work, and shows the owner
 the Buzz-side command to run. **AtlasMind: Recommend Buzz Personas** suggests Buzz persona teams and saves
 the one you accept; **AtlasMind: Prepare Buzz Persona Deployment** writes its manifest and copies the launch
-recipe; **AtlasMind: Verify Buzz Persona Deployment** records which Buzz identity answered its signed check. See the full [command reference](wiki/Chat-Commands.md).
+recipe; **AtlasMind: Verify Buzz Persona Deployment** records which Buzz identity answered its signed check.
+**AtlasMind: Manage Chat Tool Access** chooses which connected MCP servers and skills chat may use — for one chat, this
+project or all projects — and is also the inline action on each server in the MCP Servers tree. See the full [command reference](wiki/Chat-Commands.md).
 
 ## Where things live
 
@@ -367,6 +372,7 @@ recipe; **AtlasMind: Verify Buzz Persona Deployment** records which Buzz identit
 | `src/core/contextProvenance.ts` | What a task has read, and what that means for the next thing it asks to do: a provenance class for every message and tool result, the shared REPORTED CONTENT fence the content cannot close, and the published table deciding which writes and network calls need a fresh approval Autopilot cannot answer |
 | `src/core/egressDestinationPolicy.ts` | Where a model-initiated fetch may go: the URL screen, the published private and reserved address ranges judged by numeric value, and the rule that every address a name resolves to must pass |
 | `src/core/egressFetch.ts` | The connection that honours that decision: pinned to the vetted addresses so DNS cannot change the answer, redirects followed by hand and screened hop by hop, credentials dropped across origins |
+| `src/core/toolGrants.ts` | Which installed tools chat may use beyond a built-in agent's own list: grants keyed to an MCP server or a skill, held for one chat, this project or all projects (never in settings), the inactive-tool listing, and the published term table behind the enable chips |
 | `src/core/dryRun.ts` | Dry run: the published table grading every built-in skill as a local read, an argument-dependent one or an effect, the rules deciding execute-or-simulate, the context backstop that refuses every method able to change something, the simulated result the model gets, and the session ledger behind the output channel |
 | `src/core/dryRunHost.ts` | Dry run outside the tool loop: the host every routine, promotion, dashboard write, message, terminal send, installer and automatic write asks before acting, which records what it stopped in the same ledger and tells the person who pressed the button |
 | `src/core/quarantinedReader.ts` | The quarantined reader: a third-party tool result over 8,000 characters is read by a separate, tool-less model, and the agent gets a schema-checked extract and a handle instead of the raw text — the routing rules, the extraction prompt, the validator, the fallbacks and the approval-gated release |
@@ -377,10 +383,10 @@ recipe; **AtlasMind: Verify Buzz Persona Deployment** records which Buzz identit
 | `src/skills/` | Built-in tools and skill handlers |
 | `src/memory/` | Project memory: retrieval, scanning, redaction, persistence |
 | `src/chat/` | The chat participant and interaction protocol |
-| `src/views/` | Settings, dashboards, editors and sidebar surfaces, the Buzz revoke/restore commands (`buzzRevocationCommands.ts`), the Buzz persona recommend/prepare/verify commands (`buzzPersonaCommands.ts`), the Check Execution Sandbox report (`sandboxCheckCommand.ts`), the Connect Unsloth Studio and Manage Unsloth Models commands — the quant picker, confirmed download-and-load with cancel, unload and delete, each held by dry run (`unslothModelCommands.ts`), including the shared reviewed-PR local-CI action allowlist and host commands (`localCiSurfaceActions.ts`, `reviewedPrLocalCiCommands.ts`) and the one output channel both local CI routes write to (`localCiOutputChannel.ts`) and UI Studio's render host — a found surface shown as itself in a scripts-off panel or through the project's confirmed dev server (`uiSurfaceRenderHost.ts`) and its element-edit host — the page made selectable under AtlasMind's own nonce script, every edit confirmed before and after and held by dry run (`uiSurfaceEditHost.ts`) |
+| `src/views/` | Settings, dashboards, editors and sidebar surfaces, the chat tool-access flows — resolving a grant key against the live registries, the scope confirmation, revoke and the Manage Chat Tool Access command (`toolGrantActions.ts`), the Buzz revoke/restore commands (`buzzRevocationCommands.ts`), the Buzz persona recommend/prepare/verify commands (`buzzPersonaCommands.ts`), the Check Execution Sandbox report (`sandboxCheckCommand.ts`), the Connect Unsloth Studio and Manage Unsloth Models commands — the quant picker, confirmed download-and-load with cancel, unload and delete, each held by dry run (`unslothModelCommands.ts`), including the shared reviewed-PR local-CI action allowlist and host commands (`localCiSurfaceActions.ts`, `reviewedPrLocalCiCommands.ts`) and the one output channel both local CI routes write to (`localCiOutputChannel.ts`) and UI Studio's render host — a found surface shown as itself in a scripts-off panel or through the project's confirmed dev server (`uiSurfaceRenderHost.ts`) and its element-edit host — the page made selectable under AtlasMind's own nonce script, every edit confirmed before and after and held by dry run (`uiSurfaceEditHost.ts`) |
 | `src/utils/workspaceRoots.ts` | The one place AtlasMind asks VS Code which folders are open. Its default is exactly the first folder, as before; every other direct read is ceilinged per file by a ratchet test so the single-root tail can only shrink |
 | `src/acp/` and `src/cli/` | Subscription-agent sessions and the headless CLI |
-| `src/mcp/` and `src/ard/` | MCP servers and agentic resource discovery, including tool pinning and the tool-description scan — what a tool looked like when you agreed to it, and what happens when it changes (`mcpToolPins.ts`) |
+| `src/mcp/` and `src/ard/` | MCP servers (a connected server's tools reach chat only once you allow it — see **Manage Chat Tool Access**) and agentic resource discovery, including tool pinning and the tool-description scan — what a tool looked like when you agreed to it, and what happens when it changes (`mcpToolPins.ts`) |
 | `src/voice/` and `src/remote/` | Voice backends and opt-in remote control |
 | `.github/workflows/` | Hosted release CI plus the separately gated trusted local-runner workflow |
 | `tests/` | Unit, integration, webview, security and regression coverage |

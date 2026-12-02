@@ -5417,6 +5417,12 @@ export interface TaskResult {
    * part of this task. Offered to the user to review and install; never installed.
    */
   discoveredResources?: ArdDiscoveredResource[];
+  /**
+   * Installed tools this turn could have used but this agent may not, each with
+   * the grant that would admit it (`toolGrants.ts`). Offered as chips; nothing
+   * is granted until somebody presses one.
+   */
+  toolGrantSuggestions?: ToolGrantSuggestion[];
   artifacts?: Omit<SubTaskExecutionArtifacts, 'changedFiles' | 'diffPreview'>;
   /** Set when a provider was automatically paused mid-request (e.g. billing failure). */
   autoDisabledProvider?: {
@@ -5846,6 +5852,27 @@ export interface ArdDiscoveryEndpoint {
   insecure?: boolean;
   /** True for the finders shipped with the extension. */
   builtIn?: boolean;
+}
+
+/**
+ * An installed tool chat could use if somebody granted it — an MCP server's
+ * registered tools, a custom skill, or a skill somebody switched off. Built by
+ * `suggestToolGrants` from registered names only, so nothing here is model text.
+ */
+export interface ToolGrantSuggestion {
+  /** The grant key (`mcp-server:<id>` or `skill:<id>`) a chip applies. */
+  key: string;
+  kind: 'mcp-server' | 'skill';
+  /** The server's or skill's own name. */
+  label: string;
+  /** `named`: the request mentioned it. `matched`: a tool's name matched the request. */
+  reason: 'named' | 'matched';
+  /** How many tools the grant admits. */
+  toolCount: number;
+  /** Up to three of them, best match first. */
+  matchedTools: string[];
+  /** The skill was switched off in the Skills view; granting re-admits it for the chosen scope. */
+  switchedOff?: boolean;
 }
 
 /**

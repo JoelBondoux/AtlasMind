@@ -39,6 +39,8 @@ import {
 } from './modelSidebarVisibility.js';
 import { registerLensTreeView } from './lensTreeView.js';
 import { ssotHomeRoot } from '../utils/workspaceRoots.js';
+import { toolGrantKey, type ToolGrantScope } from '../core/toolGrants.js';
+import { describeChatAccess } from './toolGrantActions.js';
 
 const SESSION_TREE_MIME = 'application/vnd.atlasmind.sessions';
 const PROJECT_STATE_ATTENTION_URI_STRING = 'atlasmind-project-state:/waiting-on-you';
@@ -1049,11 +1051,16 @@ function buildTooltip(
 // ── MCP Servers ────────────────────────────────────────────────
 
 export class McpServerTreeItem extends vscode.TreeItem {
-  constructor(public readonly state: McpServerState) {
+  /**
+   * `chatScopes` is where chat agents may call this server's tools, or
+   * `undefined` when unknown. Shown because "connected • 14 tools" read as
+   * "chat can use these" while no agent could.
+   */
+  constructor(public readonly state: McpServerState, chatScopes?: readonly ToolGrantScope[]) {
     super(state.config.name, vscode.TreeItemCollapsibleState.None);
-    this.description = describeMcpServerItem(state);
+    this.description = describeMcpServerItem(state, chatScopes);
     this.contextValue = `mcp-server-${state.status}`;
-    this.tooltip = buildMcpServerTooltip(state);
+    this.tooltip = buildMcpServerTooltip(state, chatScopes);
     this.iconPath = getMcpServerIcon(state);
     this.command = {
       command: 'atlasmind.openMcpServers',
@@ -1086,16 +1093,21 @@ class McpServersTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem>
   }
 
   getChildren(): vscode.TreeItem[] {
-    return this.atlas.mcpServerRegistry.listServers().map(server => new McpServerTreeItem(server));
+    return this.atlas.mcpServerRegistry.listServers().map(server => {
+      const key = toolGrantKey({ kind: 'mcp-server', serverId: server.config.id });
+      const scopes = key && this.atlas.toolGrants ? this.atlas.toolGrants.scopesFor(key) : undefined;
+      return new McpServerTreeItem(server, scopes);
+    });
   }
 }
 
-function describeMcpServerItem(state: McpServerState): string {
+export function describeMcpServerItem(state: McpServerState, chatScopes?: readonly ToolGrantScope[]): string {
   const toolCount = state.tools.length;
-  return `${state.status} • ${toolCount} tool${toolCount === 1 ? '' : 's'}`;
+  const base = `${state.status} • ${toolCount} tool${toolCount === 1 ? '' : 's'}`;
+  return chatScopes === undefined ? base : `${base} • chat: ${describeChatAccess(chatScopes)}`;
 }
 
-function buildMcpServerTooltip(state: McpServerState): vscode.MarkdownString {
+function buildMcpServerTooltip(state: McpServerState, chatScopes?: readonly ToolGrantScope[]): vscode.MarkdownString {
   const md = new vscode.MarkdownString('', true);
   md.isTrusted = true;
   md.appendMarkdown(`## ${state.config.name}\n\n`);
@@ -1114,6 +1126,11 @@ function buildMcpServerTooltip(state: McpServerState): vscode.MarkdownString {
   }
   if (state.tools.length > 0) {
     md.appendMarkdown(`**Tools:** ${state.tools.map(tool => `\`${tool.name}\``).join(', ')}\n\n`);
+  }
+  if (chatScopes !== undefined) {
+    md.appendMarkdown(chatScopes.length === 0
+      ? '**Chat access:** off. AtlasMind chat agents cannot call these tools until you allow it — use the inline action, the MCP Servers panel, or the chip chat shows when a request could use them.\n\n'
+      : `**Chat access:** ${describeChatAccess(chatScopes)}. Chat agents may call these tools; each call still goes through tool approval.\n\n`);
   }
   return md;
 }

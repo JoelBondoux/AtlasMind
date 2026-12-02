@@ -217,6 +217,7 @@ The session drawer above the transcript starts closed and remembers your choice 
 | `AtlasMind: Manage Model Providers` | Add credentials, configure providers, refresh models, run health checks |
 | `AtlasMind: Specialist Integrations` | Credentials for search, voice, image and video services |
 | `AtlasMind: Manage MCP Servers` | Connect external tool servers |
+| `AtlasMind: Manage Chat Tool Access` | Choose which connected MCP servers and skills chat may use — this chat, this project or all projects — or turn one off. Also the inline action on a server in the MCP Servers tree |
 | `AtlasMind: Resource Discovery` | Find, add and export agentic resources |
 | `AtlasMind: Manage Agents` | Create and configure agents |
 | `AtlasMind: Compare Models on a Prompt` | Run one prompt across your models and compare, with an optional scoring judge |

@@ -1,4 +1,5 @@
 import { EnvironmentManager } from './core/environmentManager.js';
+import { ToolGrantStore } from './core/toolGrants.js';
 import { ACP_DELEGATED_EDIT_CHECKPOINT_TOOL } from './core/acpDelegation.js';
 import { resolveWithinWorkspace } from './core/workspaceBoundary.js';
 import { egressFetch, toSkillHttpResult } from './core/egressFetch.js';
@@ -260,6 +261,12 @@ export interface AtlasMindContext {
   modelsRefresh: vscode.EventEmitter<void>;
   scannerRulesManager: ScannerRulesManager;
   mcpServerRegistry: McpServerRegistry;
+  /**
+   * What chat may use beyond each agent's own skills — an MCP server's tools, a
+   * custom skill, a switched-off skill — for one chat, this project, or all
+   * projects. Never stored in settings, so a repository cannot grant itself one.
+   */
+  toolGrants: ToolGrantStore;
   /** Agentic Resource Discovery — finder registry, protocol client, and installer. */
   ardRegistry: ArdRegistry;
   ardClient: ArdClient;
@@ -3621,6 +3628,21 @@ async function bootstrapAtlasMind(
       };
     });
 
+    // What chat may use beyond each agent's own skills. Workspace and global
+    // state, never settings: a repository's .vscode/settings.json must not be
+    // able to grant itself a tool. The orchestrator gets reads only.
+    const toolGrants = new ToolGrantStore({
+      workspaceState: context.workspaceState,
+      globalState: context.globalState,
+    });
+    orchestrator.setToolGrantProvider({
+      snapshot: sessionId => toolGrants.snapshot(sessionId),
+      serverName: serverId => mcpServerRegistry.listServers().find(state => state.config.id === serverId)?.config.name,
+      suggestionsEnabled: () => vscode.workspace.getConfiguration('atlasmind').get<boolean>('toolGrants.suggestInChat', true) !== false,
+    });
+    // The MCP tree shows each server's chat access, so it redraws on a change.
+    context.subscriptions.push(toolGrants.onDidChange(() => { skillsRefresh.fire(); }));
+
     atlasContext = {
       orchestrator,
       dataPrivacyManager,
@@ -3636,6 +3658,7 @@ async function bootstrapAtlasMind(
       modelsRefresh,
       scannerRulesManager,
       mcpServerRegistry,
+      toolGrants,
       ardRegistry,
       ardClient,
       ardInstaller,

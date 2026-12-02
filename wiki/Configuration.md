@@ -292,6 +292,7 @@ values. Your own terminals, routines and the Delivery and promotion buttons are 
 
 | Setting | Default | What it does |
 |---------|---------|-------------|
+| `atlasmind.toolGrants.suggestInChat` | `true` | Show chips under a chat reply offering to enable a connected MCP server, custom skill or switched-off skill for this chat, this project or all projects. Off hides the chips; grants already made keep working. Grants are kept in VS Code workspace or global state, never in settings, so a repository cannot grant itself a tool |
 | `atlasmind.terminal.passEnvironment` | `[]` | Exact names to pass to agent commands anyway, e.g. `["NPM_TOKEN"]`. A name that is not a plain variable name is reported and ignored. Machine-scoped: only your user value counts, so a repository cannot add a name. The `atlasmind` CLI reads the same list from `ATLASMIND_PASS_ENVIRONMENT` |
 
 ---
