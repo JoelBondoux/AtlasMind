@@ -19,6 +19,15 @@ Older entries below describe the software as it was at the time and are delibera
 
 ---
 
+## v0.528.0 -- A CI gate queue, a runner that never updates itself, a trusted proxy root (with arm64 support)
+
+Set `atlasmind.ci.gateQueue.lockPath` and the local runner waits for a machine-wide lock before it starts,
+holding it until its container exits; `media/bin/atlasmind-ci-gate.mjs` gives the same queue to any
+repository's self-hosted runner jobs and local gates. The runner registers with `--disableupdate`, pins
+runner 2.338.2 (covering both x64 and arm64 engines), and warns when GitHub has a newer release.
+`additionalCaFile` and `additionalCaSha256` trust a verified TLS-inspection root inside the container without
+a derived image.
+
 ## v0.527.1 -- No model, no pretend answer
 
 When every model is switched off (all providers off, or every model behind a running LM Studio or Unsloth
