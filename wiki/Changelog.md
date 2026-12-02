@@ -19,6 +19,10 @@ Older entries below describe the software as it was at the time and are delibera
 
 ---
 
+## v0.528.4 -- Published baseline refreshed
+
+The README now names `v0.528.3` as the last Marketplace publication after the gated workflow published it.
+
 ## v0.528.3 -- Align pinned-transcription refusal test
 
 Aligned `tests/core/orchestrator.tools.test.ts`'s pinned-transcription refusal assertion with the `0.527.1` no-routable-model diagnostic message.

@@ -4,7 +4,7 @@
 
 <h1 align="center">AtlasMind</h1>
 
-<p align="center"><sub> · <strong>Current source version: 0.528.3</strong> · </sub></p>
+<p align="center"><sub> · <strong>Current source version: 0.528.4</strong> · </sub></p>
 
 
 <p align="center">
@@ -178,6 +178,10 @@ important limits on overrides and compliance claims.
 
 ---
 
+## What's new in 0.528.4
+
+Refreshed the README's published baseline to **v0.528.3** following its Marketplace release.
+
 ## What's new in 0.528.3
 
 Aligned the pinned-transcription refusal test assertion with the `0.527.1` no-routable-model diagnostic message.
@@ -186,11 +190,7 @@ Aligned the pinned-transcription refusal test assertion with the `0.527.1` no-ro
 
 Consolidated reviewed dependency updates from Dependabot: `@agentclientprotocol/sdk` 2.12.0, `ws` 8.23.1, and updated ESLint, Vitest 5.1.2, vsce, fast-check, jsdom, and Node types.
 
-## What's new in 0.528.1
-
-Ownership evidence for the Project Score and Director seeding now recognizes `CODEOWNERS` in the repository root and `docs/` folder as well as `.github/`, following GitHub's precedence order.
-
-Only the three newest releases are summarised here. The last Marketplace publication, **v0.516.7**, is
+Only the three newest releases are summarised here. The last Marketplace publication, **v0.528.3**, is
 the build the Marketplace serves; every release, older ones included, is written up in full in
 [CHANGELOG.md](CHANGELOG.md).
 

@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.528.4] - 2026-12-02
+
+### Documentation
+
+- The README now names `v0.528.3` as the last Marketplace publication following successful gated release.
+
 ## [0.528.3] - 2026-12-02
 
 ### Fixed
